@@ -1,0 +1,9 @@
+# HELIX flow marker — authorizes the helix flow for this repo.
+helix_version: 2
+
+flows:
+  - id: helix
+    root: docs/helix/
+
+defaults:
+  flow: helix
