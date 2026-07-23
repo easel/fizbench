@@ -4,6 +4,8 @@ ddx:
   links:
     - kind: informs
       target: concerns
+    - kind: informs
+      target: prd
     - kind: informed_by
       target: research-capability-bench-landscape
 ---

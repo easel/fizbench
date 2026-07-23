@@ -14,5 +14,7 @@ Governed product documentation for the luce-bench capability harness.
 
 **Marker**: repo-root `.helix.yml` → flow `helix`, root `docs/helix/`.
 
-**Next**: run HELIX `frame` to author the PRD, feature registry, and user
-stories from `00-discover/product-vision.md`.
+**Status**: Vision + research + concerns + **PRD** drafted (2026-07-22).
+
+**Next**: feature registry + user stories from `01-frame/prd.md` (`FR-n` →
+`US-n`), then Contracts for CLI/JSON surfaces.
