@@ -10,7 +10,7 @@ ddx:
 
 **Tag**: `v0.3.1`  
 **Date**: 2026-07-22  
-**GitHub**: https://github.com/easel/luce-bench/releases/tag/v0.3.1
+**GitHub**: https://github.com/easel/lucebench/releases/tag/v0.3.1
 
 ## Summary
 
@@ -25,7 +25,7 @@ runs on version tags so trusted-publishing can fire.
 ## Install
 
 ```bash
-uvx --from "git+https://github.com/easel/luce-bench@v0.3.1" \
+uvx --from "git+https://github.com/easel/lucebench@v0.3.1" \
   lucebench --base-url http://127.0.0.1:8000
 ```
 

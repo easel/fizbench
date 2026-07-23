@@ -4,9 +4,8 @@
 and Anthropic-messages tool scenarios. Ten evaluation areas, progressive
 snapshot levels, vendored fixtures, machine-readable reports.
 
-Distribution, import, and primary CLI are all **`lucebench`** (no hyphen).
-Hyphenated console scripts (`luce-bench`, …) remain as aliases. The GitHub
-repo path is still `easel/luce-bench`.
+Distribution, import, primary CLI, and GitHub repo are all **`lucebench`**
+(no hyphen). Hyphenated console scripts (`luce-bench`, …) remain as aliases.
 
 ## Who this is for
 
@@ -34,11 +33,11 @@ Areas: `smoke`, `ds4-eval`, `gsm8k`, `truthfulqa-mc1`, `hellaswag`,
 
 ```bash
 # Current reliable install — pin a release tag
-uvx --from "git+https://github.com/easel/luce-bench@v0.3.2" \
+uvx --from "git+https://github.com/easel/lucebench@v0.3.2" \
   lucebench --base-url http://127.0.0.1:8000
 
 # Unreleased main
-uvx --from "git+https://github.com/easel/luce-bench@main" \
+uvx --from "git+https://github.com/easel/lucebench@main" \
   lucebench --base-url http://127.0.0.1:8000
 
 # After PyPI is live (see runbook)
@@ -57,22 +56,22 @@ stale caches are easy to spot.
 
 ```bash
 # Smoke (3 cases) — default when --areas is omitted
-uvx --from "git+https://github.com/easel/luce-bench@v0.3.2" \
+uvx --from "git+https://github.com/easel/lucebench@v0.3.2" \
   lucebench --base-url http://127.0.0.1:8000
 
 # Progressive post-change gate (host + levels)
-uvx --from "git+https://github.com/easel/luce-bench@v0.3.2" \
+uvx --from "git+https://github.com/easel/lucebench@v0.3.2" \
   lucebench snapshot --level level1 \
   --base-url http://127.0.0.1:8000 --name my-machine
 
 # OpenRouter
 export OPENROUTER_API_KEY=sk-or-...
-uvx --from "git+https://github.com/easel/luce-bench@v0.3.2" \
+uvx --from "git+https://github.com/easel/lucebench@v0.3.2" \
   lucebench --base-url https://openrouter.ai/api \
   --model qwen/qwen3.6-27b --auth-env OPENROUTER_API_KEY
 
 # Multi-area sweep (see "areas all" policy below)
-uvx --from "git+https://github.com/easel/luce-bench@v0.3.2" \
+uvx --from "git+https://github.com/easel/lucebench@v0.3.2" \
   lucebench --areas all --name my-machine \
   --base-url http://127.0.0.1:8000
 ```
@@ -202,8 +201,8 @@ competitive analysis, PRD, contracts). Alignment for external release:
 ## Contributing
 
 ```bash
-git clone https://github.com/easel/luce-bench
-cd luce-bench   # GitHub repo path is still hyphenated; package name is lucebench
+git clone https://github.com/easel/lucebench
+cd lucebench
 uv sync --extra dev
 uv run pytest
 uv run ruff check src tests scripts

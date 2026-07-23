@@ -10,7 +10,7 @@ ddx:
 
 **Tag**: `v0.3.0`  
 **Date**: 2026-07-22  
-**GitHub**: https://github.com/easel/luce-bench/releases/tag/v0.3.0
+**GitHub**: https://github.com/easel/lucebench/releases/tag/v0.3.0
 
 ## Summary
 
@@ -29,13 +29,13 @@ session replay, and optional CLI judge backends.
 
 ## Changed
 
-- README and install paths target `easel/luce-bench` (no monorepo subdirectory)
+- README and install paths target `easel/lucebench` (no monorepo subdirectory)
 - hatch-vcs accepts both `vX.Y.Z` and `luce-bench-vX.Y.Z` tags
 
 ## Install
 
 ```bash
-uvx --from "git+https://github.com/easel/luce-bench@v0.3.0" \
+uvx --from "git+https://github.com/easel/lucebench@v0.3.0" \
   lucebench --base-url http://127.0.0.1:8000
 ```
 

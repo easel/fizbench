@@ -51,10 +51,9 @@ lucebench-regrade = "lucebench.regrade:main"
 luce-bench-regrade = "lucebench.regrade:main"
 
 [project.urls]
-# GitHub repo path remains hyphenated (historical clone URL); distribution name is lucebench.
-Homepage = "https://github.com/easel/luce-bench"
-Repository = "https://github.com/easel/luce-bench"
-Issues = "https://github.com/easel/luce-bench/issues"
+Homepage = "https://github.com/easel/lucebench"
+Repository = "https://github.com/easel/lucebench"
+Issues = "https://github.com/easel/lucebench/issues"
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]

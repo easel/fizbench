@@ -23,25 +23,24 @@ invalid-publisher: valid token, but no corresponding publisher
 
 | Piece | State |
 |-------|--------|
-| GitHub Environment `pypi` | exists (`repos/easel/luce-bench/environments`) |
+| GitHub Environment `pypi` | exists (`repos/easel/lucebench/environments`) |
 | Workflow job `publish` | `.github/workflows/ci.yml` — `id-token: write`, `environment: pypi` |
 | Trigger | `push` tags matching `v*` |
 | Test matrix on tag | green on v0.3.2 |
 | Package on PyPI / TestPyPI | **404 — not published** |
-| Distribution name | **`lucebench`** (no hyphen; matches import package) |
-| GitHub repository | still `easel/luce-bench` (hyphenated clone path) |
+| Distribution name | **`lucebench`** (matches import package) |
+| GitHub repository | **`easel/lucebench`** (renamed from `luce-bench`) |
 
-## OIDC claims from failed run (configure publisher to match)
+## OIDC claims (configure publisher to match)
 
-GitHub **repository** claim stays hyphenated even though the PyPI
-**project** name is unhyphenated:
+After the repo rename, tag publish claims look like:
 
 | Claim | Value |
 |-------|--------|
-| `repository` | `easel/luce-bench` |
+| `repository` | `easel/lucebench` |
 | `repository_owner` | `easel` |
 | `repository_owner_id` | `94159` |
-| `workflow_ref` | `easel/luce-bench/.github/workflows/ci.yml@refs/tags/…` |
+| `workflow_ref` | `easel/lucebench/.github/workflows/ci.yml@refs/tags/…` |
 | `environment` | `pypi` |
 | `ref` | `refs/tags/v…` |
 
@@ -59,7 +58,7 @@ Project name does not exist yet — use **Publishing → Pending publishers** (o
 |-------|--------|
 | PyPI Project Name | `lucebench` |
 | Owner | `easel` |
-| Repository name | `luce-bench` |
+| Repository name | `lucebench` |
 | Workflow name | `ci.yml` |
 | Environment name | `pypi` |
 
