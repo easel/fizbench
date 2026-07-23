@@ -43,3 +43,8 @@ uvx --from "git+https://github.com/easel/luce-bench@v0.3.0" \
 
 - Local pytest suite green at tag time
 - CI on tag push runs ruff, pytest (3.10–3.13), wheel content checks
+
+## Follow-up
+
+`v0.3.1` fixes forge import on Python 3.10/3.11 (TypeAlias) and enables CI
+tag triggers for PyPI publish. Prefer `v0.3.1` over `v0.3.0` for installs.
