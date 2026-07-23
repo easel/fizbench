@@ -2,7 +2,7 @@
 
 Minimal dispatcher around lucebench.runner — exposes parallelism,
 forge / agent areas, sampling-from-card, and per-area max_tokens
-defaults so external users can `pip install luce-bench` and benchmark
+defaults so external users can `pip install lucebench` and benchmark
 any OpenAI-compatible endpoint.
 """
 
@@ -335,7 +335,7 @@ def _forge_available() -> tuple[bool, str | None]:
 
         return True, None
     except ImportError:
-        return False, "anthropic SDK not installed — `pip install 'luce-bench[forge]'`"
+        return False, "anthropic SDK not installed — `pip install 'lucebench[forge]'`"
 
 
 def main() -> int:
@@ -389,12 +389,13 @@ def main() -> int:
         "--areas",
         default=None,
         help="Comma-separated list of areas to run, OR the literal "
-        "'all' to run every stdlib area (smoke, ds4-eval, code, "
-        "longctx, agent, plus forge if [forge] extra is installed). "
-        "Defaults to 'smoke' — a three-prompt sanity check that "
-        "completes in seconds. Valid names: "
+        "'all' for the standard multi-area set (smoke, ds4-eval, "
+        "gsm8k, truthfulqa-mc1, hellaswag, code, longctx, agent, "
+        "forge). Does NOT include agent_recorded / agent_recorded_v1 "
+        "(opt-in only — judge cost / restart side effects). "
+        "Defaults to 'smoke'. Valid names: "
         + ", ".join(sorted(set(AREAS) | {"forge"}))
-        + ". Examples: --areas smoke / --areas all / --areas ds4-eval,forge.",
+        + ". Examples: --areas smoke / --areas all / --areas agent_recorded.",
     )
     # Back-compat aliases. Kept accepted (and forwarded into --areas) so
     # external scripts and docs that predate v0.2.5 don't break — a

@@ -14,7 +14,7 @@ ddx:
 
 ## Summary
 
-Standalone luce-bench is aligned with the lucebox-hub harness fork and published
+Standalone lucebench is aligned with the lucebox-hub harness fork and published
 as a self-contained package: ten evaluation areas, bundled model cards, agent
 session replay, and optional CLI judge backends.
 
@@ -36,7 +36,7 @@ session replay, and optional CLI judge backends.
 
 ```bash
 uvx --from "git+https://github.com/easel/luce-bench@v0.3.0" \
-  luce-bench --base-url http://127.0.0.1:8000
+  lucebench --base-url http://127.0.0.1:8000
 ```
 
 ## Verification

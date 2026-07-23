@@ -203,7 +203,7 @@ def test_host_info_to_canonical_drops_legacy_scalars() -> None:
         "gpus": [{"index": 0, "name": "Test GPU"}],
         "cuda_visible_devices": None,
         "source": "client-fallback",
-        "collector": "luce-bench",
+        "collector": "lucebench",
         "collected_at": "2026-05-28T20:31:42Z",
     }
     canonical = hostinfo.host_info_to_canonical(full)

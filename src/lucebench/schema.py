@@ -1,8 +1,8 @@
-"""Canonical luce-bench result schema (v1).
+"""Canonical lucebench result schema (v1).
 
 Background
 ----------
-luce-bench result.json grew organically and now has two incompatible
+lucebench result.json grew organically and now has two incompatible
 in-the-wild shapes:
 
   * legacy (pre-0.2.5)  → rows have ``id, output, ok, graded_pass,
@@ -17,7 +17,7 @@ That divergence (plus a dead ``semantic_pass_rate`` column that's always
 headline score) makes cross-version comparisons untrustworthy.
 
 This module defines a single canonical shape both loaders and the
-``luce-bench regrade`` CLI converge on, with explicit unit choices:
+``lucebench regrade`` CLI converge on, with explicit unit choices:
 
   * all ``*_rate`` fields are FRACTIONS in [0.0, 1.0]; the regrade CLI
     formats them as percents only at the markdown layer.
@@ -36,7 +36,7 @@ re-grade CLI refuses to put runs with different ``grader_version``s in
 the same comparison row.
 
 We keep the structure as plain dataclasses (and ``to_dict`` helpers) so
-the rest of luce-bench's stdlib-only / no-pydantic style holds.
+the rest of lucebench's stdlib-only / no-pydantic style holds.
 """
 
 from __future__ import annotations

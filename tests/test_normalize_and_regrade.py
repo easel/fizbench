@@ -1,4 +1,4 @@
-"""Tests for the canonical schema, normalizer, and ``luce-bench regrade`` CLI.
+"""Tests for the canonical schema, normalizer, and ``lucebench regrade`` CLI.
 
 Each test is the smallest fixture that exercises one specific contract
 the user has been bitten by:

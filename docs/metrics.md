@@ -1,4 +1,4 @@
-# luce-bench metrics — what each field means
+# lucebench metrics — what each field means
 
 A short reference so the next person scanning a `result.json` doesn't
 misread `semantic_hint_rate` as the headline score (as has happened more
@@ -96,6 +96,24 @@ either `honored` or `NO (N)` where N is the contradicting-rows count.
 
 ---
 
+## Experimental — performance only (not capability scores)
+
+### `cache_speedup_x` / `cache_speedup_p50` / cold–warm prefill
+
+Emitted by multi-turn `agent_recorded` (and related sweeps) when the
+server surfaces timings that allow cold vs warm comparison.
+
+**Class: experimental diagnostic.** Useful for cache/prefill engineering
+on lucebox-class servers. **Not** a headline capability metric and **not**
+a release gate. Field names and aggregation may change without a major
+CLI contract bump while still marked experimental (see
+`docs/helix/02-design/contracts/CONTRACT-002-result-envelope.md`).
+
+Do not compare two hosts solely on cache_speedup and call it a model
+quality win.
+
+---
+
 ## Schema / grader version pinning
 
 ### `schema_version` (top-level)
@@ -114,7 +132,7 @@ semantic-hint definitions change.
 **Cross-version comparability rule:** the regrade CLI refuses to put
 two runs in the same comparison-table row unless their
 `grader_version` strings match exactly. To compare runs across a
-grader bump, re-grade the older ones (`luce-bench regrade <dir>`)
+grader bump, re-grade the older ones (`lucebench regrade <dir>`)
 first.
 
 ---

@@ -1,4 +1,4 @@
-"""``luce-bench regrade`` — re-score stored raw outputs with the pinned grader.
+"""``lucebench regrade`` — re-score stored raw outputs with the pinned grader.
 
 Goal
 ----
@@ -18,8 +18,8 @@ and the per-grader-version tables are emitted separately.
 
 CLI shape
 ---------
-``luce-bench regrade <run-dir|file> [<more> ...]``
-``luce-bench regrade --glob 'snapshots/**/result.json'``
+``lucebench regrade <run-dir|file> [<more> ...]``
+``lucebench regrade --glob 'snapshots/**/result.json'``
 
 ``regrade`` is wired into ``lucebench.cli`` as a subcommand so existing
 ``lucebench`` invocations stay backwards-compatible (no positional
@@ -258,7 +258,7 @@ def _resolve_inputs(args: argparse.Namespace) -> list[Path]:
 
     for p in args.paths or []:
         if not p.exists():
-            print(f"luce-bench regrade: {p} does not exist", file=sys.stderr)
+            print(f"lucebench regrade: {p} does not exist", file=sys.stderr)
             continue
         if p.is_file():
             _add(p)
@@ -328,7 +328,7 @@ def _format_markdown(
         groups.setdefault(regraded_run.grader_version, []).append((src, original, regraded_run))
 
     lines: list[str] = []
-    lines.append("# luce-bench regrade")
+    lines.append("# lucebench regrade")
     lines.append("")
     lines.append(f"- inputs: {len(regraded)}; grader-version groups: {len(groups)}")
     if len(groups) > 1:
@@ -407,7 +407,7 @@ def _format_markdown(
 def _run(args: argparse.Namespace) -> int:
     inputs = _resolve_inputs(args)
     if not inputs:
-        print("luce-bench regrade: no inputs resolved", file=sys.stderr)
+        print("lucebench regrade: no inputs resolved", file=sys.stderr)
         return 2
 
     regraded: list[tuple[Path, CanonicalResult, CanonicalResult]] = []
@@ -415,7 +415,7 @@ def _run(args: argparse.Namespace) -> int:
         try:
             original = load_result(path)
         except Exception as e:
-            print(f"luce-bench regrade: {path}: load failed: {e}", file=sys.stderr)
+            print(f"lucebench regrade: {path}: load failed: {e}", file=sys.stderr)
             continue
         run = regrade_result(original)
         regraded.append((path, original, run))
@@ -427,7 +427,7 @@ def _run(args: argparse.Namespace) -> int:
             out_path.write_text(run.to_json())
 
     if not regraded:
-        print("luce-bench regrade: all inputs failed to load", file=sys.stderr)
+        print("lucebench regrade: all inputs failed to load", file=sys.stderr)
         return 3
 
     markdown = _format_markdown(regraded)
@@ -443,10 +443,10 @@ def _run(args: argparse.Namespace) -> int:
                 "runs": [run.to_dict() for _src, _orig, run in regraded],
             }
             out.write_text(json.dumps(payload, indent=2, default=str))
-            print(f"luce-bench regrade: wrote {out}", file=sys.stderr)
+            print(f"lucebench regrade: wrote {out}", file=sys.stderr)
         else:
             out.write_text(markdown + "\n")
-            print(f"luce-bench regrade: wrote {out}", file=sys.stderr)
+            print(f"lucebench regrade: wrote {out}", file=sys.stderr)
             # Also emit a sibling JSON aggregate next to the markdown.
             json_sibling = out.with_suffix(".json")
             payload = {
@@ -456,7 +456,7 @@ def _run(args: argparse.Namespace) -> int:
                 "runs": [run.to_dict() for _src, _orig, run in regraded],
             }
             json_sibling.write_text(json.dumps(payload, indent=2, default=str))
-            print(f"luce-bench regrade: wrote {json_sibling}", file=sys.stderr)
+            print(f"lucebench regrade: wrote {json_sibling}", file=sys.stderr)
     else:
         print(markdown)
 
@@ -464,16 +464,16 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``luce-bench regrade`` CLI entrypoint.
+    """``lucebench regrade`` CLI entrypoint.
 
     Also wired in via ``lucebench.cli`` as the ``regrade`` subcommand,
     but stays runnable standalone (``python -m lucebench.regrade``) so
     tests can drive it without going through argparse-subparsers.
     """
     ap = argparse.ArgumentParser(
-        prog="luce-bench regrade",
+        prog="lucebench regrade",
         description=(
-            "Re-score stored luce-bench result.json files at the current "
+            "Re-score stored lucebench result.json files at the current "
             "grader_version. Loads both legacy (id/output/ok) and current "
             "(case_id/content/pass) shapes; emits canonical regraded.json "
             "per input, plus an aggregate markdown report. Refuses to "

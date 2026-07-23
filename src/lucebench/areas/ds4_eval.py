@@ -45,7 +45,7 @@ DS4_SOURCES = {"GPQA Diamond", "SuperGPQA", "AIME2025", "COMPSEC"}
 # Bump this when ``grade_case`` semantics change in a way that would
 # move scores: extractor regex tweaks, semantic-hint definition shifts,
 # strict-pass tightening, COMPSEC line-spec collation rules, etc. The
-# ``luce-bench regrade`` CLI refuses to put runs with different
+# ``lucebench regrade`` CLI refuses to put runs with different
 # ``GRADER_VERSION``s in the same comparison row (a re-grade is the
 # only way to make them comparable). Pure data fixes (typos in
 # ds4_eval_cases.json) DO NOT bump this — those don't change grading

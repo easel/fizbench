@@ -2,13 +2,13 @@
 
 Why this exists
 ---------------
-luce-bench's thinking-control machinery (``_thinking.py``) is only correct
+lucebench's thinking-control machinery (``_thinking.py``) is only correct
 when it uses the *right* tokens for the *right* model. Historically a card
 only arrived from ``/props.model_card`` on a lucebox server; against
 OpenRouter / MLX the client fell back to a hardcoded Qwen family guess and
 knew nothing about per-model terminators, reply reserves, or effort tiers.
 
-This module gives luce-bench a **card registry** resolvable by model id. The
+This module gives lucebench a **card registry** resolvable by model id. The
 cards are shipped as package data under ``lucebench/_model_cards/`` so
 standalone installs can resolve cards without reaching another repo tree.
 
@@ -53,7 +53,7 @@ def normalize_model_card_stem(model_id: str) -> str:
 
     The server (``server/src/server/model_card.cpp``) normalizes a clean
     ``general.name`` from GGUF metadata: lowercase, ``space``/``tab``/``_`` →
-    ``-``, keep ``[a-z0-9.-]``, drop other punctuation. luce-bench works from
+    ``-``, keep ``[a-z0-9.-]``, drop other punctuation. lucebench works from
     a *model id* sent on the wire (``qwen/qwen3.6-27b:free``), so before
     applying that rule we additionally:
 
@@ -148,7 +148,7 @@ def card_sampling(card: dict[str, Any] | None) -> dict[str, Any]:
 
     The sampling block carries the model's recommended decode params
     (``temperature``, ``top_p``, ``top_k``, ``min_p``, ``presence_penalty``,
-    ``repetition_penalty``). luce-bench applies these by default against
+    ``repetition_penalty``). lucebench applies these by default against
     card-less servers (OpenRouter / MLX) so the model runs with its own
     recommended sampling instead of the provider's defaults; the CLI's
     ``--no-card-sampling`` opts out, and explicit ``--temperature`` /

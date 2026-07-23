@@ -25,10 +25,11 @@ API cost & caching
 ==================
 
 Every judge invocation costs an Anthropic Sonnet call. Results are
-cached on disk under ``~/.cache/luce-bench/judge/`` keyed by
+cached on disk under ``~/.cache/lucebench/judge/`` keyed by
 ``case_id + sha256(prompt + reference + candidate)``, so a re-run with
-identical inputs hits the cache and bills $0. Cache hits return
-``{"cached": true, ...}`` for visibility.
+identical inputs hits the cache and bills $0. (Pre-rename path
+``~/.cache/luce-bench/judge/`` is still read as a fallback.) Cache hits
+return ``{"cached": true, ...}`` for visibility.
 
 For the default fixture (48 cases × cold+warm = 96 judge calls per
 full run): with Sonnet 4.6 list pricing (~$3/Mtok input,
@@ -67,8 +68,10 @@ CODEX_CLI_MODEL = "codex-cli"
 
 # The cache root. Lives outside the repo so re-running the bench across
 # different worktrees / branches still hits the same cache when the
-# inputs are byte-identical.
-CACHE_ROOT = Path(os.path.expanduser("~/.cache/luce-bench/judge"))
+# inputs are byte-identical. LEGACY_CACHE_ROOT is the pre-rename path
+# (package was published as luce-bench); still read on miss.
+CACHE_ROOT = Path(os.path.expanduser("~/.cache/lucebench/judge"))
+LEGACY_CACHE_ROOT = Path(os.path.expanduser("~/.cache/luce-bench/judge"))
 
 # Verdict-to-pass mapping. The judge prompt explicitly lists these three
 # bins; the mapping below is the only place that turns them into the
@@ -356,8 +359,12 @@ def judge_response(
         model = CODEX_CLI_MODEL
 
     key = _stable_hash(f"backend={backend}\n{user_msg}", reference_response, candidate_response)
-    path = cache_root / f"{_safe_case_id(case_id)}__{key}.json"
+    fname = f"{_safe_case_id(case_id)}__{key}.json"
+    path = cache_root / fname
     cached = _load_cached(path)
+    if cached is None and cache_root == CACHE_ROOT:
+        # Prefer hits from the pre-rename cache dir without rewriting it.
+        cached = _load_cached(LEGACY_CACHE_ROOT / fname)
     if cached is not None:
         return JudgeVerdict(
             passed=bool(cached.get("pass")),

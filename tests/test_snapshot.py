@@ -174,7 +174,7 @@ def test_snapshot_level0_writes_required_files(
 
     # command.sh contains the actual snapshot invocation.
     cmd = (snap_dir / "command.sh").read_text()
-    assert "luce-bench snapshot" in cmd
+    assert "lucebench snapshot" in cmd
     assert "--level" in cmd
     assert "level0" in cmd
 

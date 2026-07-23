@@ -344,7 +344,7 @@ def run_forge_area(
         raise SystemExit(
             "[lucebench] --area forge: the `anthropic` SDK should have "
             "been pulled in as a runtime dep (v0.2.6+). If you're on an "
-            "older install, `pip install -U luce-bench`. "
+            "older install, `pip install -U lucebench`. "
             f"(import failed: {exc})"
         ) from exc
 

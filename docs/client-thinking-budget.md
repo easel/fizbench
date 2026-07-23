@@ -1,10 +1,10 @@
 # Design: bounding thinking on budget-unmanaged backends
 
-Status: proposal (revised after codex review) · Owner: luce-bench · Default: off
+Status: proposal (revised after codex review) · Owner: lucebench · Default: off
 
 ## Problem
 
-luce-bench sends one think-mode request shape to every backend (`max_tokens`,
+lucebench sends one think-mode request shape to every backend (`max_tokens`,
 `chat_template_kwargs.enable_thinking`, `thinking:{type:enabled}`,
 `reasoning_effort:high`). Backends that manage the thinking budget server-side
 (lucebox: count tokens, force `</think>` before the cap, reserve reply room)
@@ -16,16 +16,16 @@ nothink. Measured: OpenRouter qwen3.6-27b think ds4-eval 48.9% vs 72.8% nothink,
 `max_tokens` is a total ceiling, so lowering it makes truncation worse. There is
 no client-side way to bound thinking on a single stateless request.
 
-## Foundation: model-card resolution in luce-bench (build this first)
+## Foundation: model-card resolution in lucebench (build this first)
 
 Everything below is wrong unless the client uses the *right* tokens for the
 *right* model. Today it doesn't: `_thinking.py` carries a hardcoded `FAMILY_TOKENS`
 map (Qwen-only, `/think`/`/no_think` only); `runner.py` accepts a `model_card` but
-luce-bench has no card registry, so a card only arrives from `/props.model_card`
+lucebench has no card registry, so a card only arrives from `/props.model_card`
 on a lucebox server. Against OpenRouter/MLX it falls back to the Qwen guess and
 knows nothing about terminators, reply reserves, effort tiers, or other families.
 
-Fix: give luce-bench a **card registry** resolvable by model id, mirroring the
+Fix: give lucebench a **card registry** resolvable by model id, mirroring the
 cards in `share/model_cards/`. The server already proved the budget work is
 card-driven; we duplicate the minimum of that on the client so it works without
 `/props`.
@@ -33,7 +33,7 @@ card-driven; we duplicate the minimum of that on the client so it works without
 Resolution order per run:
 1. `/props.model_card` — authoritative when present (lucebox). No preflight
    needed; the server is telling us the exact card it loaded.
-2. luce-bench bundled card registry, keyed by the server's
+2. lucebench bundled card registry, keyed by the server's
    `normalize_model_card_stem` logic (so `qwen/qwen3.6-27b:free` → `qwen3.6-27b`).
    Bundled as package data so the standalone PyPI build has them.
 3. Family fallback (today's `FAMILY_TOKENS`) — last resort, tokens only, logged
@@ -49,7 +49,7 @@ to *use* it.
 
 Normalization must be pinned by tests, not described: a shared test corpus
 covering `qwen/qwen3.6-27b:free`, provider prefixes, version/quant suffixes,
-aliases, and unknown revisions — luce-bench either shares the server's
+aliases, and unknown revisions — lucebench either shares the server's
 implementation or is tested against the same corpus.
 
 Provenance, recorded per row: `card_source` (`props`|`bundled`|`family`|`none`),
@@ -81,14 +81,14 @@ Canonical source is `share/model_cards/*.json` + `_schema.json`, read from disk 
 the C++ server (`…/share/model_cards/<stem>.json`; `/opt/lucebox-hub/share/...` in
 the image). That on-disk path is the server's contract and stays put.
 
-Duplication can only appear in **one** place: luce-bench published standalone to
+Duplication can only appear in **one** place: lucebench published standalone to
 PyPI, where it can't reach repo `share/`. In-repo and in-container, every consumer
-(C++ server, `lucebox` CLI, luce-bench as a workspace member) already reads the
+(C++ server, `lucebox` CLI, lucebench as a workspace member) already reads the
 same `share/model_cards/` — no copy.
 
 Resolution:
-- No hand-maintained second copy under `luce-bench/`.
-- luce-bench **embeds the cards at build time** (hatch `force-include` / build
+- No hand-maintained second copy under `lucebench/`.
+- lucebench **embeds the cards at build time** (hatch `force-include` / build
   hook copies `share/model_cards/*.json` + `_schema.json` into the wheel/sdist as
   `lucebench/_model_cards/`). Git tree carries no duplicate; only built artifacts
   do.
@@ -109,7 +109,7 @@ Before any client machinery, test whether a backend honors a budget hint it
 already understands:
 
 - `reasoning_effort: low | medium` instead of `high`.
-- Anthropic-shape `thinking: {type: enabled, budget_tokens: N}` (luce-bench
+- Anthropic-shape `thinking: {type: enabled, budget_tokens: N}` (lucebench
   already sends this shape for the `probe` area).
 
 If a provider respects either, we get budgeted think with **zero client code**
@@ -117,7 +117,7 @@ If a provider respects either, we get budgeted think with **zero client code**
 comparability concerns, though: `reasoning_effort: medium` is a different
 benchmark setting from default/high think, so it is reported as its **own mode**
 (`mode="native_effort"` / `"native_budget"`) and not pooled with plain think.
-This is the default path the feature should pursue. luce-bench would expose
+This is the default path the feature should pursue. lucebench would expose
 `--reasoning-effort {low,medium,high}` and/or `--thinking-budget-tokens N` that
 set the request fields; the existing post-run verifier already records whether
 the returned reasoning-token count actually fell.

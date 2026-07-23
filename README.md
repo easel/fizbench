@@ -1,76 +1,122 @@
-# luce-bench
+# lucebench
 
-Capability benchmarks for OpenAI-compatible chat-completion endpoints —
-10 evaluation areas (`smoke`, `ds4-eval`, `gsm8k`, `truthfulqa-mc1`,
-`hellaswag`, `code`, `longctx`, `agent`, `agent_recorded`, `forge`).
-Lives as a standalone benchmark harness and publishes to PyPI on tagged
-releases.
+**Endpoint capability gate** for OpenAI-compatible chat-completion servers —
+and Anthropic-messages tool scenarios. Ten evaluation areas, progressive
+snapshot levels, vendored fixtures, machine-readable reports.
+
+Distribution, import, and primary CLI are all **`lucebench`** (no hyphen).
+Hyphenated console scripts (`luce-bench`, …) remain as aliases. The GitHub
+repo path is still `easel/luce-bench`.
+
+## Who this is for
+
+| Audience | Job |
+|----------|-----|
+| Inference server authors | Post-restart / post-PR smoke → level1 capability gate |
+| Lab / machine operators | Named snapshots comparable across hosts and models |
+| Agent-runtime owners | Cheap preflight before expensive agent/terminal-bench runs |
+
+**Not this tool:** research leaderboard campaigns (use
+[lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness)
+/ OpenCompass), app/prompt/RAG QA (Promptfoo, DeepEval), or full agent
+*loops* (fizeau, terminal-bench). lucebench scores the **endpoint**.
+
+Areas: `smoke`, `ds4-eval`, `gsm8k`, `truthfulqa-mc1`, `hellaswag`,
+`code`, `longctx`, `agent`, `agent_recorded`, `forge`.
+
+## Install
+
+> **PyPI status (2026-07-23):** package name reserved in CI, but trusted
+> publishing is not configured on pypi.org yet (`invalid-publisher` on
+> tag runs). **Use the git pin until**
+> [`docs/helix/05-deploy/runbook-pypi-trusted-publishing.md`](docs/helix/05-deploy/runbook-pypi-trusted-publishing.md)
+> is completed.
+
+```bash
+# Current reliable install — pin a release tag
+uvx --from "git+https://github.com/easel/luce-bench@v0.3.2" \
+  lucebench --base-url http://127.0.0.1:8000
+
+# Unreleased main
+uvx --from "git+https://github.com/easel/luce-bench@main" \
+  lucebench --base-url http://127.0.0.1:8000
+
+# After PyPI is live (see runbook)
+# uvx lucebench --base-url http://127.0.0.1:8000
+# uv add lucebench
+# pip install lucebench
+```
+
+`anthropic` is a hard runtime dependency (forge + default judge path).
+The legacy `[forge]` extra still resolves as an empty alias.
+
+Every run prints a version banner first — `[lucebench] vX.Y.Z` — so
+stale caches are easy to spot.
 
 ## Quick start
 
 ```bash
-# Smoke test (3 fast cases, ~10s) — runs by default if no --areas given
-uvx luce-bench --base-url http://127.0.0.1:8000
+# Smoke (3 cases) — default when --areas is omitted
+uvx --from "git+https://github.com/easel/luce-bench@v0.3.2" \
+  lucebench --base-url http://127.0.0.1:8000
 
-# Smoke against OpenRouter
+# Progressive post-change gate (host + levels)
+uvx --from "git+https://github.com/easel/luce-bench@v0.3.2" \
+  lucebench snapshot --level level1 \
+  --base-url http://127.0.0.1:8000 --name my-machine
+
+# OpenRouter
 export OPENROUTER_API_KEY=sk-or-...
-uvx luce-bench --base-url https://openrouter.ai/api \
+uvx --from "git+https://github.com/easel/luce-bench@v0.3.2" \
+  lucebench --base-url https://openrouter.ai/api \
   --model qwen/qwen3.6-27b --auth-env OPENROUTER_API_KEY
 
-# Full sweep (all areas) — writes per-area JSON + _summary.md
-uvx luce-bench --areas all --name my-machine \
+# Multi-area sweep (see "areas all" policy below)
+uvx --from "git+https://github.com/easel/luce-bench@v0.3.2" \
+  lucebench --areas all --name my-machine \
   --base-url http://127.0.0.1:8000
-
-# Single area
-uvx luce-bench --areas ds4-eval --base-url http://127.0.0.1:8000
 ```
 
-Run an unreleased branch directly (e.g. to validate a PR before merge):
+### `--areas all` policy
+
+`--areas all` runs: smoke, ds4-eval, gsm8k, truthfulqa-mc1, hellaswag,
+code, longctx, agent, forge.
+
+It does **not** include `agent_recorded` or `agent_recorded_v1` (side
+effects: optional service restart, LLM judge cost). Run those explicitly:
 
 ```bash
-uvx --from "git+https://github.com/easel/luce-bench@main" \
-  luce-bench --base-url http://127.0.0.1:8000
+lucebench --areas agent_recorded --base-url http://127.0.0.1:8000
 ```
 
-Every run prints a version banner as its first line — `[lucebench] vX.Y.Z` —
-so stale uvx caches are easy to spot.
-
-## Install
-
-```bash
-uvx luce-bench               # one-shot, no venv pollution
-uv add luce-bench            # add to a uv-managed project
-pip install luce-bench       # plain pip
-pip install 'luce-bench[dev]' # + pytest, ruff for contributors
-```
-
-`anthropic` is a hard runtime dep (the `forge` area needs it). The
-legacy `[forge]` extra still resolves as an empty alias for backward
-compatibility with older install commands.
+`snapshot --level level3` *does* include `agent_recorded` by design
+(baseline-grade full suite). See
+[`docs/helix/02-design/contracts/CONTRACT-001-cli.md`](docs/helix/02-design/contracts/CONTRACT-001-cli.md).
 
 ## More examples
 
 ```bash
 # Single case, json-out for downstream analysis
-luce-bench --areas ds4-eval --case-id aime2025-02 \
+lucebench --areas ds4-eval --case-id aime2025-02 \
   --base-url http://localhost:8080 --json-out /tmp/aime02.json
 
 # Limit each area to N questions
-luce-bench --areas all --name quick --questions 2 \
+lucebench --areas all --name quick --questions 2 \
   --base-url http://localhost:8080
 
 # Parallel against a stateless gateway (skip on single-GPU local servers)
-luce-bench --areas ds4-eval --base-url https://openrouter.ai/api \
+lucebench --areas ds4-eval --base-url https://openrouter.ai/api \
   --model openai/gpt-5.4 --auth-env OPENROUTER_API_KEY --parallel 8
 
-# Single-case multi-mode reasoning probe (think / nothink / budget=N / …)
-luce-bench-probe --case-id aime2025-02 \
+# Single-case multi-mode reasoning probe
+lucebench-probe --case-id aime2025-02 \
   --url http://localhost:8080 --out-dir ./probes/my-model
 ```
 
-A sweep writes per-area JSON and a combined `_summary.md` table under
-`./snapshots/<name>/`. Each row carries the full request + response
-payload + timings (when surfaced by the server).
+A sweep writes per-area JSON and a combined `_summary.md` under
+`./snapshots/<name>/`. Envelope fields and headline metrics:
+[`docs/helix/02-design/contracts/CONTRACT-002-result-envelope.md`](docs/helix/02-design/contracts/CONTRACT-002-result-envelope.md)
+and [`docs/metrics.md`](docs/metrics.md).
 
 ## What's benchmarked
 
@@ -95,9 +141,21 @@ Each row in the result carries:
 - `content`, `reasoning_content`, `finish_reason`, `finish_details`
 
 The default sampling shape is **send-nothing-explicit** — the server
-gets to apply its own defaults (model card sampling, provider tuning,
-etc). Passing `--temperature 0` would forcibly override that; bench
-deliberately omits sampling fields unless the user sets them.
+applies its own defaults. Sampling flags are omitted unless the user
+sets them.
+
+## Snapshot levels
+
+| Level | Intent | Areas (caps) |
+|-------|--------|----------------|
+| `level0` | Alive? | smoke |
+| `level1` | Post-change gate | smoke; code×5; gsm8k×5; agent×2; longctx×1 |
+| `level2` | Broader capability | smoke, code, gsm8k, truthfulqa-mc1, hellaswag, agent, longctx (full) |
+| `level3` | Baseline-grade | level2 + ds4-eval, agent_recorded, forge |
+
+```bash
+lucebench snapshot --level level1 --base-url http://127.0.0.1:8000
+```
 
 ## Programmatic use
 
@@ -118,6 +176,9 @@ graded = ds4_eval.grade_case(case, row)
 print(graded["pass"], graded["given"], "/", graded["correct"])
 ```
 
+Library imports used by external sweeps are **provisional** until a
+library Contract lands; prefer the CLI for stable automation.
+
 ## Attribution
 
 This project redistributes evaluation fixtures from upstream MIT-
@@ -130,13 +191,19 @@ licensed projects. See `NOTICE` for full attribution; in short:
 - HumanEval prompts — `openai/human-eval`, MIT
 - forge eval scenarios — `antoinezambelli/forge`, MIT
 
-The luce-bench code itself is Apache-2.0.
+The lucebench code itself is Apache-2.0.
+
+## Product docs
+
+Governed product docs live under [`docs/helix/`](docs/helix/) (vision,
+competitive analysis, PRD, contracts). Alignment for external release:
+[`docs/helix/06-iterate/alignment-external-release.md`](docs/helix/06-iterate/alignment-external-release.md).
 
 ## Contributing
 
 ```bash
 git clone https://github.com/easel/luce-bench
-cd luce-bench
+cd luce-bench   # GitHub repo path is still hyphenated; package name is lucebench
 uv sync --extra dev
 uv run pytest
 uv run ruff check src tests scripts

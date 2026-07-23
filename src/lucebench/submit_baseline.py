@@ -1,4 +1,4 @@
-"""``luce-bench submit-baseline`` — copy a level3 snapshot into the baselines repo.
+"""``lucebench submit-baseline`` — copy a level3 snapshot into the baselines repo.
 
 The baselines repo (separate git checkout) is the cross-machine
 ground-truth for "this is what the rig produced on this date with this
@@ -127,7 +127,7 @@ def _git(baselines: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
-        prog="luce-bench submit-baseline",
+        prog="lucebench submit-baseline",
         description=(
             "Copy a level3 snapshot into a baselines git repo (commit "
             "only — never pushes). Refuses to run on non-level3 "

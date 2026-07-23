@@ -1,4 +1,4 @@
-"""luce-bench — capability benchmarks for chat-completion endpoints.
+"""lucebench — capability benchmarks for chat-completion endpoints.
 
 Quick start:
 

@@ -16,7 +16,7 @@ are not principles, requirements, ADRs, test plans, or implementation tasks.
 | Concern | Source | Areas | Why Active | Key Practices |
 |---------|--------|-------|------------|---------------|
 | language-runtime: python-uv | assumption | `area:cli`, `area:package` | Package is Python 3.10+ with `uv`/`hatch` packaging and pytest/ruff CI | Keep stdlib-first where practical; pin dev tools via `pyproject` extras; hatch-vcs tags are the version source of truth |
-| architecture-style: library-cli | assumption | `area:cli`, `area:harness` | Product is an installable library + console scripts, not a service | Preserve public entry points (`luce-bench`, probe, regrade); avoid server process ownership inside the package |
+| architecture-style: library-cli | assumption | `area:cli`, `area:harness` | Product is an installable library + console scripts, not a service | Preserve public entry points (`lucebench`, probe, regrade); avoid server process ownership inside the package |
 | verification | library (practices) | `area:cli`, `area:harness`, `area:package` | Capability claims must match runnable tests and fixtures | Zero phantom claims; wheel must ship fixtures + model cards; CI matrix 3.10–3.13 |
 | scope-discipline | assumption | `area:*` | Harness scope must not grow into a model host or full research platform | Non-goals stay in PRD; new areas need fixture ownership and a grader contract |
 | o11y-report-envelope | project-local | `area:harness`, `area:cli` | Snapshots and timings are the product surface for operators | Stable per-area JSON + `_summary.md`; version banner on every run |

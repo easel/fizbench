@@ -1,4 +1,4 @@
-"""Tests for ``luce-bench report`` — summary + compare markdown output.
+"""Tests for ``lucebench report`` — summary + compare markdown output.
 
 The contract under test:
 

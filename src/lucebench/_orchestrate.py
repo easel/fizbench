@@ -373,7 +373,7 @@ def write_sweep_summary(
     (out_root / "_summary.json").write_text(json.dumps(summary, indent=2))
 
     md_lines = [
-        f"# luce-bench sweep — {name}",
+        f"# lucebench sweep — {name}",
         "",
         f"- url:   `{url}`",
         f"- model: `{model}`",

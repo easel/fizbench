@@ -1,6 +1,6 @@
 """Card-driven sampling: precedence, provenance, and wire-body flow.
 
-Covers the fix where luce-bench forces the resolved model card's
+Covers the fix where lucebench forces the resolved model card's
 ``sampling`` block by default (so card-less servers — OpenRouter / MLX —
 run with the model's recommended decode params instead of the provider's
 defaults), with explicit --temperature/--top-p/--top-k overriding per

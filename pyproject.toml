@@ -1,9 +1,9 @@
 [project]
-name = "luce-bench"
+name = "lucebench"
 # Version is derived from git tags via hatch-vcs (see [tool.hatch.version]
-# below). Tag `luce-bench-v0.2.7` → release version `0.2.7`. Commits past
-# a tag get a `.devN+g<sha>` suffix so dev installs are visibly distinct
-# from releases. Single source of truth: the git tag.
+# below). Tag `v0.2.7` → release version `0.2.7`. Commits past a tag get
+# a `.devN+g<sha>` suffix so dev installs are visibly distinct from
+# releases. Single source of truth: the git tag.
 dynamic = ["version"]
 description = "Capability benchmarks for chat-completion endpoints (ds4-eval, HumanEval, long-context, forge)"
 readme = "README.md"
@@ -30,8 +30,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Kept as an empty alias for backward compatibility — old install
-# commands like `pip install 'luce-bench[forge]'` still resolve.
+# Empty alias for older install commands (`pip install 'lucebench[forge]'`
+# or historical `luce-bench[forge]`).
 forge = []
 dev = [
     "pytest>=8.0",
@@ -40,20 +40,18 @@ dev = [
 ]
 
 [project.scripts]
-# Primary entry point — name matches the package so `uvx luce-bench`
-# Just Works. Keep `lucebench` as a back-compat alias for users who
-# remember the no-dash form.
-luce-bench = "lucebench.cli:main"
+# Primary names match the distribution + import package (no hyphen).
+# Hyphenated entry points remain as permanent back-compat aliases.
 lucebench = "lucebench.cli:main"
-luce-bench-probe = "lucebench.probe:main"
+luce-bench = "lucebench.cli:main"
 lucebench-probe = "lucebench.probe:main"
-# `luce-bench regrade` is also exposed as a subcommand of `luce-bench`,
-# but the standalone entry-point lets shell completion and `uvx luce-
-# bench-regrade --glob '...'` work without the verb wrapper.
-luce-bench-regrade = "lucebench.regrade:main"
+luce-bench-probe = "lucebench.probe:main"
+# Also available as `lucebench regrade` subcommand of the main CLI.
 lucebench-regrade = "lucebench.regrade:main"
+luce-bench-regrade = "lucebench.regrade:main"
 
 [project.urls]
+# GitHub repo path remains hyphenated (historical clone URL); distribution name is lucebench.
 Homepage = "https://github.com/easel/luce-bench"
 Repository = "https://github.com/easel/luce-bench"
 Issues = "https://github.com/easel/luce-bench/issues"
@@ -66,14 +64,12 @@ build-backend = "hatchling.build"
 source = "vcs"
 # Untagged checkouts resolve to this rather than 0.0.0.dev0.
 fallback-version = "0.2.7.dev0"
-# Accept both historical standalone tags (v0.2.4) and monorepo-style
-# tags (luce-bench-v0.2.7) used while the package lived in lucebox-hub.
+# Accept historical monorepo-style tags (luce-bench-v0.2.7) and plain vX.Y.Z.
 raw-options.tag_regex = '''^(?:luce-bench-)?v(?P<version>\d+\.\d+\.\d+)$'''
 
 [tool.hatch.build.hooks.vcs]
 # Build hook writes the resolved version into src/lucebench/_version.py
 # so `__init__.py` can `from lucebench._version import __version__`.
-# Generated file — see luce-bench/.gitignore.
 version-file = "src/lucebench/_version.py"
 
 [tool.hatch.build.targets.wheel]

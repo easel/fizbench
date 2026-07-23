@@ -2,7 +2,7 @@
 
 Why this exists
 ---------------
-luce-bench's runner ships three API-side thinking flags on every
+lucebench's runner ships three API-side thinking flags on every
 request — ``chat_template_kwargs.enable_thinking``,
 ``thinking: {type: enabled|disabled}``, and ``reasoning_effort``.
 luce-dflash + several modern stacks honor at least one of them, but

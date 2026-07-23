@@ -1,13 +1,13 @@
-"""Load any historical luce-bench result.json into the canonical schema.
+"""Load any historical lucebench result.json into the canonical schema.
 
 Why this exists
 ---------------
-luce-bench result files in the wild come in two incompatible shapes (see
+lucebench result files in the wild come in two incompatible shapes (see
 ``lucebench.schema`` for the long version). This module is the
 load-time bridge: feed it a raw dict (or a file path), get back a
 ``CanonicalResult`` regardless of which shape it was written in.
 
-``regrade.py`` and any future ``luce-bench report`` consumer should
+``regrade.py`` and any future ``lucebench report`` consumer should
 load via ``normalize_result`` — never read ``result["pass_rate"]``
 directly, because that field is a fraction in legacy files and a
 percent in 0.2.7 files, and getting the unit wrong silently inflates
@@ -251,7 +251,7 @@ def _has_real_semantic_judge(raw: dict[str, Any]) -> bool:
 
 
 def normalize_result(raw: dict[str, Any], *, source_path: Path | None = None) -> CanonicalResult:
-    """Load a luce-bench result dict into the canonical schema.
+    """Load a lucebench result dict into the canonical schema.
 
     Detects legacy vs. current shape and remaps. Pass-rate fields are
     always returned as fractions in [0.0, 1.0]; the unit interpretation

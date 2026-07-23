@@ -27,7 +27,7 @@ pass. See :mod:`lucebench.grading.llm_judge`.
 Cost: one full pass over the 48-case fixture is roughly $0.15 -- $0.75
 in Anthropic billing (Sonnet 4.6 list pricing, ~5K input + ~150 output
 per judge call × 48 final-turn calls). The judge cache zeroes-out
-re-runs with identical inputs (see ``~/.cache/luce-bench/judge/``).
+re-runs with identical inputs (see ``~/.cache/lucebench/judge/``).
 
 Replay modes
 ============

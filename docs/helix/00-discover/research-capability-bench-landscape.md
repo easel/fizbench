@@ -6,6 +6,8 @@ ddx:
       target: product-vision
     - kind: informs
       target: prd
+    - kind: informs
+      target: competitive-analysis
 ---
 
 # Research Note: Capability Bench Landscape
@@ -38,7 +40,7 @@ ddx:
 
 | Use case | Evidence | Product implication |
 |----------|----------|---------------------|
-| Progressive health gate after server restart | `benchmarks/sindri-prefix-cache-20260613/run-prefix-cache-sweep.sh` waits on `/health`, then `luce-bench snapshot --level level1` | Snapshot levels (level0–level3) are P0 product surface, not convenience |
+| Progressive health gate after server restart | `benchmarks/sindri-prefix-cache-20260613/run-prefix-cache-sweep.sh` waits on `/health`, then `lucebench snapshot --level level1` | Snapshot levels (level0–level3) are P0 product surface, not convenience |
 | Multi-area capability snapshot | `snapshot-level1` runs smoke, code, gsm8k, agent, longctx with caps | Area set + per-area caps must be stable and documentable |
 | Cache latency without answer grading | Same suite + `run-agent-recorded-nojudge.py`; JSON fields `cache_speedup_p50`, cold/warm prefill | Dual-use agent_recorded: fidelity **or** performance; judge must be optional |
 | Library import for config sweeps | `benchmarks/cache-sweep-20260615/run_cache_sweep.py` imports `lucebench.areas.agent_recorded` internals | Public-ish library surface for automation (not CLI-only) |
@@ -50,11 +52,11 @@ ddx:
 | Use case | Evidence | Product implication |
 |----------|----------|---------------------|
 | Local models as first-class | fizeau product vision: “Make local models a real option”; same provider surface for cloud and local | Endpoint capability preflight reduces false “model bad” conclusions that are really “server wire broken” |
-| lucebox as provider | `scripts/benchmark/profiles/sindri-lucebox.yaml`; provider type `lucebox`; CHANGELOG tool-support work | When dflash tool/thinking regresses, fizeau agent benches fail late — luce-bench is cheaper preflight |
-| Evidence ledger for external scores | `scripts/benchmark/benchmark-evidence.schema.json`; docs for importing HumanEval/MHI/etc. | P2: stable export mapping from luce-bench JSON → evidence records |
+| lucebox as provider | `scripts/benchmark/profiles/sindri-lucebox.yaml`; provider type `lucebox`; CHANGELOG tool-support work | When dflash tool/thinking regresses, fizeau agent benches fail late — lucebench is cheaper preflight |
+| Evidence ledger for external scores | `scripts/benchmark/benchmark-evidence.schema.json`; docs for importing HumanEval/MHI/etc. | P2: stable export mapping from lucebench JSON → evidence records |
 | Complementary measurement layers | fizeau owns agent loop, harness matrix, terminal-bench; not endpoint MCQA smoke | Non-goal: do not absorb fizeau’s loop or workbench |
 
-### Defensible gap for luce-bench
+### Defensible gap for lucebench
 
 - **Endpoint-first**: drive any OpenAI-compatible `/v1/chat/completions` (and Anthropic-messages for forge) by base URL.
 - **Vendored fixtures**: ds4-eval, code, agent_recorded sessions ship in the wheel.
@@ -73,7 +75,7 @@ ddx:
 
 ## Decision Enabled
 
-Vision, concerns, and PRD treat luce-bench as a **capability harness CLI/library**
+Vision, concerns, and PRD treat lucebench as a **capability harness CLI/library**
 for endpoints, not a research platform, model host, or agent loop. Non-goals
 explicitly exclude fizeau’s territory (embeddable agent runtime, terminal-bench
 matrix, browser workbench).
@@ -81,6 +83,6 @@ matrix, browser workbench).
 ## Open questions (carried into PRD)
 
 - Whether `--areas all` includes `agent_recorded` (cost quarantine).
-- Evidence-ledger export ownership (luce-bench vs fizeau import).
+- Evidence-ledger export ownership (lucebench vs fizeau import).
 - Baseline repo trust model.
 - Normative status of cache-speedup summary fields.

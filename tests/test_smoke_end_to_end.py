@@ -36,7 +36,7 @@ def _run_cli_passthrough(*args: str) -> subprocess.CompletedProcess:
 
 
 def test_single_area_smoke(mock_openai_server, tmp_path):
-    """`luce-bench --area code` against the mock server produces a JSON-out row."""
+    """`lucebench --area code` against the mock server produces a JSON-out row."""
     url, captured, _ = mock_openai_server
     out_json = tmp_path / "code.json"
     result = _run_cli_passthrough(

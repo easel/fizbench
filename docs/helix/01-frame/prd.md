@@ -8,6 +8,8 @@ ddx:
     - kind: informed_by
       target: research-capability-bench-landscape
     - kind: informed_by
+      target: competitive-analysis
+    - kind: informed_by
       target: concerns
     - kind: informs
       target: feature-registry
@@ -19,7 +21,7 @@ ddx:
 
 ## Summary
 
-**luce-bench** is an installable capability-benchmark harness for OpenAI-compatible
+**lucebench** is an installable capability-benchmark harness for OpenAI-compatible
 chat-completion endpoints (and Anthropic-messages tool scenarios). Primary users
 are inference-server authors (lucebox/dflash class), model porters, and lab
 operators who need comparable smoke → full-suite evidence without standing up a
@@ -55,7 +57,7 @@ and downstream consumers:
 
 1. **Server bring-up without a fixed gate** — Operators restart `lucebox.service`,
    wait on `/health`, then need a short, deterministic check that chat, code,
-   agent shape, and long-context still work. Without luce-bench they improvise
+   agent shape, and long-context still work. Without lucebench they improvise
    curls; failures show up later in multi-hour agent or terminal-bench runs.
 
 2. **Cache and prefill work needs latency signal, not only pass/fail** —
@@ -70,7 +72,7 @@ and downstream consumers:
    fizeau ships `scripts/benchmark/profiles/sindri-lucebox.yaml` and a
    `lucebox` provider type so agentic benchmarks hold the harness constant and
    vary the runtime. When lucebox tool or thinking wire format regresses,
-   fizeau’s agent and terminal-bench profiles fail late. luce-bench is the
+   fizeau’s agent and terminal-bench profiles fail late. lucebench is the
    cheaper *endpoint-level* filter before those runs.
 
 4. **Cross-machine comparison is hard** — Labs compare hosts and configs via
@@ -96,7 +98,7 @@ and downstream consumers:
 
 | Metric | Target | Measurement Method |
 |--------|--------|--------------------|
-| Smoke latency | ≤30s wall on a healthy local server, 3 cases | CI e2e smoke + local `luce-bench` default run |
+| Smoke latency | ≤30s wall on a healthy local server, 3 cases | CI e2e smoke + local `lucebench` default run |
 | Level1 gate | `snapshot --level level1` completes with per-area JSON written | Integration against mock or live server; monorepo runners already use this pattern |
 | Area coverage | ≥10 named areas (smoke … forge) documented and runnable | README area table + CLI `--areas` help |
 | Library reuse | At least one external runner imports area APIs without CLI fork | lucebox `run_cache_sweep.py` / `run-agent-recorded-nojudge.py` patterns |
@@ -106,11 +108,11 @@ and downstream consumers:
 ### Non-Goals
 
 - Not a full research suite replacement for lm-eval-harness / HELM task breadth.
-- Not an agent *loop* runtime (that is fizeau / coding CLIs); luce-bench scores
+- Not an agent *loop* runtime (that is fizeau / coding CLIs); lucebench scores
   the **endpoint**, including multi-turn *replay* of recorded sessions.
 - Not a model host, trainer, or speculative-decode server.
 - Not a hosted public leaderboard product (optional baseline PR flow may exist;
-  governance of `luce-bench-baselines` is out of band).
+  governance of `lucebench-baselines` is out of band).
 - Not a browser workbench (fizeau owns analytical workbench / evidence ledger UI).
 - Exact CLI flag catalogs and JSON field normative specs belong in Contracts,
   not this PRD’s functional requirements prose.
@@ -130,7 +132,7 @@ do not catch tool-emission or longctx regressions; need library hooks for
 custom sweeps (mock judge, selected case indexes, prefix-cache slot grids).
 
 **Evidence**: lucebox `benchmarks/sindri-prefix-cache-20260613/run-prefix-cache-sweep.sh`
-(health wait → `luce-bench snapshot --level level1` → agent_recorded no-judge);
+(health wait → `lucebench snapshot --level level1` → agent_recorded no-judge);
 `benchmarks/cache-sweep-20260615/run_cache_sweep.py` imports
 `lucebench.areas.agent_recorded` internals.
 
@@ -161,7 +163,7 @@ third-party scores.
 
 ### Out of persona scope
 
-- End users of chat UIs (they do not run luce-bench).
+- End users of chat UIs (they do not run lucebench).
 - Pure academic benchmark maintainers (they already have lm-eval).
 
 ## Requirements
@@ -283,12 +285,12 @@ Current stack decisions (rationale in ADRs when filed; recorded here as as-built
 - Target endpoints speak OpenAI chat completions or documented Anthropic-messages forge path.
 - Operators can reach the base URL from the machine running the harness.
 - For judge-backed areas, either API credentials or an installed CLI judge backend is available when fidelity grading is required.
-- fizeau remains the agent-loop / terminal-bench measurement system; luce-bench does not absorb that role.
+- fizeau remains the agent-loop / terminal-bench measurement system; lucebench does not absorb that role.
 
 ### Dependencies
 
 - Model cards may lag server registry (`share/model_cards` in lucebox-hub); bundled copies need periodic refresh.
-- Optional: `luce-bench-baselines` repository for shared snapshots.
+- Optional: `lucebench-baselines` repository for shared snapshots.
 - Optional: fizeau evidence-ledger import mapping (P2) depends on stable envelope fields.
 
 ## Risks
@@ -304,10 +306,20 @@ Current stack decisions (rationale in ADRs when filed; recorded here as as-built
 
 ## Open Questions
 
-- [ ] Should `--areas all` ever include `agent_recorded`, or remain permanently opt-in? — blocks CLI policy docs; ask package maintainers / lucebox lab operators.
-- [ ] Evidence-ledger export: first-class in luce-bench vs import-only in fizeau? — blocks P2 design; ask fizeau benchmark owners.
-- [ ] Baseline repo trust model (who can PR, required host fields)? — blocks submit_baseline UX polish; ask baselines repo owner.
-- [ ] Whether cache-speedup fields are normative public metrics or experimental — blocks metrics contract; ask lucebox cache owners.
+### Decided (2026-07-23)
+
+- [x] **`--areas all` vs `agent_recorded`** — **Remain opt-in forever for `all`.**
+  `--areas all` MUST NOT include `agent_recorded` / `agent_recorded_v1`
+  (side effects + judge cost). `snapshot --level level3` MAY include
+  `agent_recorded` (baseline-grade suite). Normative: CONTRACT-001.
+- [x] **Cache-speedup fields** — **Experimental diagnostics**, not headline
+  capability metrics. Safe for lucebox cache sweeps; not release gates.
+  Normative: CONTRACT-002.
+
+### Still open
+
+- [ ] Evidence-ledger export: first-class in lucebench vs import-only in fizeau? — P2; ask fizeau benchmark owners.
+- [ ] Baseline repo trust model (who can PR, required host fields)? — ask baselines repo owner.
 
 ## Success Criteria
 
@@ -315,7 +327,7 @@ The product is successful when:
 
 1. A lucebox (or equivalent) engineer can gate a server change with smoke/level1 in minutes and escalate to heavier levels only when needed.
 2. Cache/prefill experiments can reuse multi-turn fixtures with judging off and still produce cold/warm timing aggregates.
-3. A fizeau-class consumer can treat luce-bench scores/snapshots as endpoint preflight before spending agent-bench budget on the same base URL.
+3. A fizeau-class consumer can treat lucebench scores/snapshots as endpoint preflight before spending agent-bench budget on the same base URL.
 4. Two runs with the same harness version, grader version, model, and server config produce comparable headline rates suitable for regression detection.
 5. Install path remains `uvx`/pip without cloning lucebox-hub.
 

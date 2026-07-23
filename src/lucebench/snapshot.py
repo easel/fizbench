@@ -1,7 +1,7 @@
-"""``luce-bench snapshot`` — capture a coherent, baseline-grade run.
+"""``lucebench snapshot`` — capture a coherent, baseline-grade run.
 
 This is the consolidation point for what used to be three half-overlapping
-tools (``lucebox profile`` / ``luce-bench --sweep`` / ``luce-bench-report``).
+tools (``lucebox profile`` / ``lucebench --sweep`` / ``lucebench-report``).
 A snapshot is a single directory that records:
 
   * ``host.json`` — CPU, RAM, GPU, driver, CUDA runtime (see ``hostinfo``).
@@ -13,7 +13,7 @@ A snapshot is a single directory that records:
     the main CLI uses for ``--areas`` (no duplication).
   * ``_summary.json`` + ``_summary.md`` — area roll-up plus the
     requested ``level`` field (used by ``submit-baseline``).
-  * ``command.sh`` — the exact ``luce-bench snapshot ...`` invocation
+  * ``command.sh`` — the exact ``lucebench snapshot ...`` invocation
     that reproduces this dir.
   * ``bench.stdout`` / ``bench.stderr`` — captured stdio.
 
@@ -149,10 +149,10 @@ def _derive_name(
 
 
 def _build_command(argv: list[str]) -> str:
-    """Render the original argv as a copy-pasteable ``luce-bench snapshot`` line."""
+    """Render the original argv as a copy-pasteable ``lucebench snapshot`` line."""
     import shlex
 
-    return "luce-bench " + " ".join(shlex.quote(a) for a in argv)
+    return "lucebench " + " ".join(shlex.quote(a) for a in argv)
 
 
 class _Tee(io.TextIOBase):
@@ -255,7 +255,7 @@ def _run_areas(
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
-        prog="luce-bench snapshot",
+        prog="lucebench snapshot",
         description=(
             "Capture a coherent, baseline-grade snapshot: host info + "
             "server /props + the area set for the requested level. Writes "
@@ -420,13 +420,13 @@ def main(argv: list[str] | None = None) -> int:
             # lucebox-shaped image. Mark accordingly so consumers can
             # tell this apart from "remote with no /props at all".
             host_block["source"] = "client-fallback"
-            host_block.setdefault("collector", "luce-bench")
+            host_block.setdefault("collector", "lucebench")
         else:
             # No /props at all: remote / non-lucebox server. We still
             # write our local probe but tag the source so a comparison
             # can warn about mixing host-of-record sources.
             host_block["source"] = "client-fallback"
-            host_block.setdefault("collector", "luce-bench")
+            host_block.setdefault("collector", "lucebench")
 
     name = _derive_name(
         explicit_name=ns.name,

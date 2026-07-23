@@ -1,6 +1,6 @@
-"""``luce-bench report`` — summarize and compare snapshot directories.
+"""``lucebench report`` — summarize and compare snapshot directories.
 
-A snapshot dir is what ``luce-bench --areas all`` (or the ``snapshot``
+A snapshot dir is what ``lucebench --areas all`` (or the ``snapshot``
 subcommand) writes: per-area JSON files (ds4-eval.json, code.json, …)
 plus ``_summary.json``. This tool aggregates one or many such dirs into:
 
@@ -342,7 +342,7 @@ def fmt_compare_md(
     all_areas: set[str] = set()
     for _name, snap, _h in snapshots:
         all_areas.update(snap.keys())
-    lines = ["# luce-bench compare", ""]
+    lines = ["# lucebench compare", ""]
     lines += [
         f"- {len(snapshots)} snapshots: "
         + ", ".join(_row_identity(n, h) for n, _s, h in snapshots),
@@ -378,9 +378,9 @@ def fmt_compare_md(
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
-        prog="luce-bench report",
+        prog="lucebench report",
         description=(
-            "Summarize and compare luce-bench snapshot directories. "
+            "Summarize and compare lucebench snapshot directories. "
             "Pass one path for a summary table; multiple for a side-by-side "
             "comparison. Accepts snapshot dirs (`./snapshots/<name>/`) or "
             "individual area JSON files (`./snapshots/<name>/ds4-eval.json`)."
@@ -398,7 +398,7 @@ def main(argv: list[str] | None = None) -> int:
     loaded: list[tuple[str, dict[str, dict[str, Any]], HostInfo | None]] = []
     for p in args.paths:
         if not p.exists():
-            print(f"luce-bench report: {p} does not exist", file=sys.stderr)
+            print(f"lucebench report: {p} does not exist", file=sys.stderr)
             return 2
         snap, host = load_snapshot(p)
         loaded.append((p.name or str(p), snap, host))
@@ -412,7 +412,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(text + "\n")
-        print(f"luce-bench report: wrote {args.out}", file=sys.stderr)
+        print(f"lucebench report: wrote {args.out}", file=sys.stderr)
     else:
         print(text)
     return 0

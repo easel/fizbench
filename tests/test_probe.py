@@ -1,4 +1,4 @@
-"""Smoke tests for the ``luce-bench-probe`` console script (lucebench.probe).
+"""Smoke tests for the ``lucebench-probe`` console script (lucebench.probe).
 
 Covers the pure pieces (mode-table construction, case lookup, row
 extraction, summary rendering) plus an end-to-end ``main()`` run against
@@ -110,7 +110,7 @@ def test_probe_main_against_mock_server(mock_openai_server, tmp_path, monkeypatc
     url, captured, _ = mock_openai_server
     out_dir = tmp_path / "probe-out"
     argv = [
-        "luce-bench-probe",
+        "lucebench-probe",
         "--url",
         url,
         "--model",

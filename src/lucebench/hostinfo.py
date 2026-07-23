@@ -1,7 +1,7 @@
 """Standalone host fact probe used by the snapshot primitive.
 
 The bench may run inside a Docker container (lucebox stack) or directly
-on a host (uvx luce-bench). In both cases we want a single, terse JSON
+on a host (uvx lucebench). In both cases we want a single, terse JSON
 blob describing the rig — OS, kernel, WSL version, docker/CTK versions,
 CPU, RAM, GPU, driver, CUDA runtime. That blob lands in ``host.json``
 next to ``props.json`` in every snapshot dir AND alongside each per-area
@@ -369,7 +369,7 @@ def probe_host_info(host_info_file: Path | None = None) -> dict[str, Any]:
     out["nvidia_ctk_version"] = _probe_nvidia_ctk_version()
     out["cuda_visible_devices"] = _probe_cuda_visible_devices()
     out["collected_at"] = _dt.datetime.now(tz=_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    out["collector"] = "luce-bench"
+    out["collector"] = "lucebench"
     # source defaults to "client-fallback" — the caller (snapshot) may
     # overwrite when /props.host is available.
     out.setdefault("source", "client-fallback")
