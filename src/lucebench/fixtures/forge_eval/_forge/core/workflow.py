@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, TypeAlias
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
@@ -179,7 +179,8 @@ class TextResponse(BaseModel):
     content: str
 
 
-type LLMResponse = list[ToolCall] | TextResponse
+# TypeAlias form (not PEP 695 `type X =`) so forge imports on Python 3.10/3.11.
+LLMResponse: TypeAlias = list[ToolCall] | TextResponse
 
 
 @dataclass
