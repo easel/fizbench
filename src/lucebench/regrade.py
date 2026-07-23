@@ -330,9 +330,7 @@ def _format_markdown(
     lines: list[str] = []
     lines.append("# luce-bench regrade")
     lines.append("")
-    lines.append(
-        f"- inputs: {len(regraded)}; grader-version groups: {len(groups)}"
-    )
+    lines.append(f"- inputs: {len(regraded)}; grader-version groups: {len(groups)}")
     if len(groups) > 1:
         lines.append(
             "- **[grader-version mismatch]** — runs span multiple grader_versions; "
@@ -350,9 +348,7 @@ def _format_markdown(
             "| label | model | stack | area | mode | n | strict_pass | declared_before | "
             "Δ | format_pass | semantic_hint (diag) | tc_honored |"
         )
-        lines.append(
-            "|---|---|---|---|---|---|---|---|---|---|---|---|"
-        )
+        lines.append("|---|---|---|---|---|---|---|---|---|---|---|---|")
         for src, original, run in entries:
             label = _label_for_path(src)
             declared = float(
@@ -497,8 +493,7 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         dest="glob_patterns",
         default=[],
-        help="Glob pattern (recursive ** supported) to add inputs from. "
-        "Repeatable.",
+        help="Glob pattern (recursive ** supported) to add inputs from. Repeatable.",
     )
     ap.add_argument(
         "--out",

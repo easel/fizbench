@@ -9,10 +9,9 @@ Pins the contract of ``lucebench.model_cards``:
   * ``card_is_thinking_capable`` gate: thinking_control / terminator_hint
     → capable; bare card → not.
 
-The bundled-lookup test depends on the build-time force-include having
-landed ``qwen3.6-27b.json`` under ``lucebench/_model_cards/``; when that
-package data is absent (a source checkout that never built the wheel) the
-lookup degrades to ``"none"`` and the bundled-hit assertion is skipped.
+The bundled-lookup test depends on ``qwen3.6-27b.json`` being present under
+``lucebench/_model_cards/``. If package data is absent, lookup degrades to
+``"none"`` and the bundled-hit assertion is skipped.
 """
 
 from __future__ import annotations
@@ -88,8 +87,8 @@ def test_resolve_bundled_when_no_props() -> None:
     if "qwen3.6-27b" in _bundled_cards():
         assert source == "bundled"
         assert isinstance(card, dict)
-        # Canonical qwen card carries thinking_control.
-        assert "thinking_control" in card
+        # Canonical qwen card carries enough metadata to enable thinking control.
+        assert card_is_thinking_capable(card)
     else:
         # No packaged cards in this checkout — degrades to none.
         assert source == "none"
@@ -115,9 +114,7 @@ def test_resolve_empty_props_dict_falls_through() -> None:
 
 
 def test_capable_with_thinking_control() -> None:
-    assert card_is_thinking_capable(
-        {"thinking_control": {"think_prompt_token": "/think"}}
-    )
+    assert card_is_thinking_capable({"thinking_control": {"think_prompt_token": "/think"}})
 
 
 def test_capable_with_terminator_hint() -> None:

@@ -315,9 +315,7 @@ def client_thinking_from_dict(d: dict[str, Any] | None) -> ClientThinking | None
     if not isinstance(d, dict):
         return None
     kept: dict[str, Any] = {
-        f.name: d.get(f.name)
-        for f in dataclasses.fields(ClientThinking)
-        if f.name in d
+        f.name: d.get(f.name) for f in dataclasses.fields(ClientThinking) if f.name in d
     }
     return ClientThinking(**kept)
 

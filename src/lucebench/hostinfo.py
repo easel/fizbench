@@ -63,6 +63,7 @@ def _probe_cpu() -> tuple[str | None, int | None]:
             if isinstance(entries, list):
                 model: str | None = None
                 nproc: int | None = None
+
                 # lscpu -J returns a nested tree; flatten one level to find
                 # the Model name + CPU(s) leaves.
                 def walk(items: list[Any]) -> None:
@@ -236,15 +237,17 @@ def _probe_nvidia() -> dict[str, Any]:
                 power_w = int(float(power.split()[0]) + 0.5)
             except (ValueError, IndexError):
                 power_w = None
-            gpus.append({
-                "index": idx,
-                "uuid": uuid or None,
-                "pci_bus_id": pci or None,
-                "name": name or None,
-                "sm": sm or None,
-                "vram_gb": vram_gb,
-                "power_limit_w": power_w,
-            })
+            gpus.append(
+                {
+                    "index": idx,
+                    "uuid": uuid or None,
+                    "pci_bus_id": pci or None,
+                    "name": name or None,
+                    "sm": sm or None,
+                    "vram_gb": vram_gb,
+                    "power_limit_w": power_w,
+                }
+            )
         out["gpus"] = gpus
     return out
 

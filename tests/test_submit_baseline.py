@@ -129,9 +129,7 @@ def test_submit_baseline_refuses_no_baselines_arg_and_env(
     assert rc == 2
 
 
-def test_submit_baseline_uses_env_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_submit_baseline_uses_env_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """``LUCE_BENCH_BASELINES_DIR`` env var stands in for the --baselines flag."""
     baselines = _init_repo(tmp_path / "baselines")
     snap = _write_snapshot(tmp_path / "snaps", name="env-name")

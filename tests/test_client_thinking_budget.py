@@ -63,7 +63,9 @@ def _json_ctx(body: dict, status: int = 200):
 
 def _answer_response(content: str = "Answer: 42") -> dict:
     return {
-        "choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+        "choices": [
+            {"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}
+        ],
         "usage": {"prompt_tokens": 20, "completion_tokens": 4},
     }
 

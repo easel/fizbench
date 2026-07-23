@@ -130,6 +130,7 @@ def _summarize_injection(rows: list[dict[str, Any]]) -> dict[str, Any]:
             return info
     return {"active": False, "token": None, "source": "none"}
 
+
 # Sampling fields threaded into run_case. The first three are also exposed as
 # explicit CLI flags (per-field override); the rest are card-only knobs the
 # CLI never surfaces but still forces from the card by default.
@@ -709,9 +710,7 @@ def main() -> int:
     # Logging only — we record the resolution and whether the model is
     # thinking-capable; we do NOT build the full provider-capability matrix
     # (Tier 2, deferred).
-    resolved_card, card_source = resolve_card(
-        args.model, getattr(args, "props_model_card", None)
-    )
+    resolved_card, card_source = resolve_card(args.model, getattr(args, "props_model_card", None))
     card_stem = normalize_model_card_stem(args.model)
     thinking_capable = card_is_thinking_capable(resolved_card)
     args.resolved_card = resolved_card
@@ -985,11 +984,7 @@ def main() -> int:
     honored, contradicting = verify_thinking_control(rows, requested_mode)
     injection_summary = _summarize_injection(rows)
     if not honored:
-        host = (
-            args.url.split("://", 1)[1].split("/", 1)[0]
-            if "://" in args.url
-            else args.url
-        )
+        host = args.url.split("://", 1)[1].split("/", 1)[0] if "://" in args.url else args.url
         print(
             f"[lucebench] WARNING: thinking control not honored at {host} — "
             f"{contradicting}/{len(rows)} rows in {requested_mode} mode have "

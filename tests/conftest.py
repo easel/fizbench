@@ -110,9 +110,7 @@ class _Handler(BaseHTTPRequestHandler):
                         "id": "chatcmpl-mock",
                         "object": "chat.completion.chunk",
                         "model": model,
-                        "choices": [
-                            {"index": 0, "delta": {"content": p}, "finish_reason": None}
-                        ],
+                        "choices": [{"index": 0, "delta": {"content": p}, "finish_reason": None}],
                     }
                 )
 

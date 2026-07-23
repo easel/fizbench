@@ -108,47 +108,104 @@ _PREFILL_SPEEDUP_MIN_WARM_S = 0.001
 # normalized Codex shapes — see ``scripts/extract-agentic-fixture.py``).
 _TOOL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "Bash": (
-        "bash", "shell command", "shell", "run a command",
-        "execute a command", "command line",
-        "exec_command", "exec-command", "shell-exec", "run_shell",
-        "run-script", "exec_shell",
+        "bash",
+        "shell command",
+        "shell",
+        "run a command",
+        "execute a command",
+        "command line",
+        "exec_command",
+        "exec-command",
+        "shell-exec",
+        "run_shell",
+        "run-script",
+        "exec_shell",
     ),
     "Read": (
-        "read the file", "read file", "open the file", "view the file",
-        "cat ", "look at",
-        "read_file", "read-file", "readfile", "fs.read", "fs:read", "open_file",
+        "read the file",
+        "read file",
+        "open the file",
+        "view the file",
+        "cat ",
+        "look at",
+        "read_file",
+        "read-file",
+        "readfile",
+        "fs.read",
+        "fs:read",
+        "open_file",
     ),
     "Edit": (
-        "edit the file", "modify the file", "edit ", "change the file",
+        "edit the file",
+        "modify the file",
+        "edit ",
+        "change the file",
         "patch the file",
-        "edit_file", "edit-file", "modify_file", "modify-file", "fs.edit",
+        "edit_file",
+        "edit-file",
+        "modify_file",
+        "modify-file",
+        "fs.edit",
     ),
     "Write": (
-        "write the file", "create the file", "create a file", "write a new file",
-        "write_file", "write-file", "create_file", "create-file", "fs.write",
+        "write the file",
+        "create the file",
+        "create a file",
+        "write a new file",
+        "write_file",
+        "write-file",
+        "create_file",
+        "create-file",
+        "fs.write",
     ),
     "Grep": (
-        "grep", "search for", "search the code", "ripgrep", "rg ",
-        "grep_files", "grep-files", "search_code", "search-code",
+        "grep",
+        "search for",
+        "search the code",
+        "ripgrep",
+        "rg ",
+        "grep_files",
+        "grep-files",
+        "search_code",
+        "search-code",
     ),
     "Glob": (
-        "glob", "find files", "list files matching",
-        "list_files", "list-files", "ls_files", "ls-files", "ls ",
-        "find_files", "find-files", "readdir",
+        "glob",
+        "find files",
+        "list files matching",
+        "list_files",
+        "list-files",
+        "ls_files",
+        "ls-files",
+        "ls ",
+        "find_files",
+        "find-files",
+        "readdir",
     ),
     "MultiEdit": ("multiple edits", "multi-edit", "multi_edit"),
     "NotebookEdit": ("notebook edit", "edit the notebook", "notebook_edit"),
     "WebFetch": (
-        "fetch the url", "fetch the page", "web request",
-        "fetch_url", "fetch-url", "http_get", "http-get",
+        "fetch the url",
+        "fetch the page",
+        "web request",
+        "fetch_url",
+        "fetch-url",
+        "http_get",
+        "http-get",
     ),
     "WebSearch": (
-        "web search", "search the web", "search_web", "search-web",
+        "web search",
+        "search the web",
+        "search_web",
+        "search-web",
     ),
     "Task": ("subagent", "spawn an agent", "task tool"),
     "apply_patch": (
-        "apply_patch", "apply-patch", "apply patch",
-        "*** begin patch", "patch envelope",
+        "apply_patch",
+        "apply-patch",
+        "apply patch",
+        "*** begin patch",
+        "patch envelope",
     ),
 }
 
@@ -252,8 +309,8 @@ def grade_agent_recorded_v1_case(case: dict[str, Any], row: dict[str, Any]) -> d
     ``agent_recorded`` area uses an LLM judge instead.
     """
     verifier = case.get("verifier") or {}
-    completion = (row.get("content") or "")
-    reasoning = (row.get("reasoning_content") or "")
+    completion = row.get("content") or ""
+    reasoning = row.get("reasoning_content") or ""
     text = (completion + "\n" + reasoning).strip()
 
     nonempty = len(text) >= _MIN_REPLY_CHARS
@@ -464,7 +521,10 @@ def grade_prefill_and_decode(
         return {"pass": False, "reason": f"wall {wall:.1f}s > {max_wall_seconds}s budget"}
     content = (row.get("content") or "") + (row.get("reasoning_content") or "")
     if len(content) < min_response_chars:
-        return {"pass": False, "reason": f"response too short ({len(content)} < {min_response_chars})"}
+        return {
+            "pass": False,
+            "reason": f"response too short ({len(content)} < {min_response_chars})",
+        }
     return {"pass": True, "reason": f"prefill+decode ok, {len(content)} chars in {wall:.1f}s"}
 
 
@@ -884,7 +944,9 @@ def _run_one_sequential_case(
     final_messages = turns[-1]["messages"] if turns else case.get("messages", [])
     final_content = ""
     if final_row is not None:
-        final_content = (final_row.get("content") or "") + (final_row.get("reasoning_content") or "")
+        final_content = (final_row.get("content") or "") + (
+            final_row.get("reasoning_content") or ""
+        )
 
     judge_result = _judge_or_pending(
         error=error,
@@ -1045,10 +1107,18 @@ def _summarize_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
     pass_rate = (100.0 * n_pass / len(judged)) if judged else 0.0
 
     speedups = [r["cache_speedup_x"] for r in rows if r["cache_speedup_x"] is not None]
-    cold_prefills = [r["cold"].get("prefill_s") for r in rows if r["cold"].get("prefill_s") is not None]
-    warm_prefills = [r["warm"].get("prefill_s") for r in rows if r["warm"].get("prefill_s") is not None]
-    cold_decodes = [r["cold"].get("decode_s") for r in rows if r["cold"].get("decode_s") is not None]
-    warm_decodes = [r["warm"].get("decode_s") for r in rows if r["warm"].get("decode_s") is not None]
+    cold_prefills = [
+        r["cold"].get("prefill_s") for r in rows if r["cold"].get("prefill_s") is not None
+    ]
+    warm_prefills = [
+        r["warm"].get("prefill_s") for r in rows if r["warm"].get("prefill_s") is not None
+    ]
+    cold_decodes = [
+        r["cold"].get("decode_s") for r in rows if r["cold"].get("decode_s") is not None
+    ]
+    warm_decodes = [
+        r["warm"].get("decode_s") for r in rows if r["warm"].get("decode_s") is not None
+    ]
     all_turns = [turn for r in rows for turn in (r.get("turns") or [])]
     eligible_turns = [turn for turn in all_turns if turn.get("cache_eligible")]
     hit_turns = [turn for turn in eligible_turns if turn.get("restore")]
@@ -1060,27 +1130,20 @@ def _summarize_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
         if int(r.get("cache_eligible_turns") or 0) > 0
     ]
     exact_hit_rows = [
-        r.get("warm") or {}
-        for r in exact_repeat_rows
-        if int(r.get("cache_hit_turns") or 0) > 0
+        r.get("warm") or {} for r in exact_repeat_rows if int(r.get("cache_hit_turns") or 0) > 0
     ]
     exact_miss_rows = [
         r.get("warm") or {}
         for r in exact_repeat_rows
-        if int(r.get("cache_eligible_turns") or 0) > 0
-        and int(r.get("cache_hit_turns") or 0) == 0
+        if int(r.get("cache_eligible_turns") or 0) > 0 and int(r.get("cache_hit_turns") or 0) == 0
     ]
     final_turns = [
-        (r.get("warm") or r.get("cold") or {})
-        for r in rows
-        if r.get("replay_mode") == "sequential"
+        (r.get("warm") or r.get("cold") or {}) for r in rows if r.get("replay_mode") == "sequential"
     ]
     modes = sorted({r.get("replay_mode") or "exact-repeat" for r in rows})
     cache_eligible_count = len(eligible_turns) + len(exact_eligible_rows)
     cache_hit_count = len(hit_turns) + len(exact_hit_rows)
-    cache_hit_rate = (
-        100.0 * cache_hit_count / cache_eligible_count if cache_eligible_count else 0.0
-    )
+    cache_hit_rate = 100.0 * cache_hit_count / cache_eligible_count if cache_eligible_count else 0.0
 
     # Per-verdict counts so the operator can see suitable_match vs
     # divergent_but_valid vs off_track without re-parsing rows.
@@ -1107,7 +1170,8 @@ def _summarize_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "cache_hit_turns": cache_hit_count,
         "cache_hit_rate": round(cache_hit_rate, 2),
         "turn_prefill_p50": _percentile(
-            [t.get("prefill_s") for t in all_turns if t.get("prefill_s") is not None], 50.0,
+            [t.get("prefill_s") for t in all_turns if t.get("prefill_s") is not None],
+            50.0,
         ),
         "cache_eligible_prefill_p50": _percentile(
             [
@@ -1142,20 +1206,25 @@ def _summarize_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
             50.0,
         ),
         "final_prefill_p50": _percentile(
-            [t.get("prefill_s") for t in final_turns if t.get("prefill_s") is not None], 50.0,
+            [t.get("prefill_s") for t in final_turns if t.get("prefill_s") is not None],
+            50.0,
         ),
         "turn_wall_p50": _percentile(
-            [t.get("wall_s") for t in all_turns if t.get("wall_s") is not None], 50.0,
+            [t.get("wall_s") for t in all_turns if t.get("wall_s") is not None],
+            50.0,
         ),
         "cache_eligible_wall_p50": _percentile(
-            [t.get("wall_s") for t in eligible_turns if t.get("wall_s") is not None], 50.0,
+            [t.get("wall_s") for t in eligible_turns if t.get("wall_s") is not None],
+            50.0,
         ),
         "verdict_counts": verdict_counts,
         "median_wall_cold": _percentile(
-            [r["cold"].get("wall_s") for r in rows if r["cold"].get("wall_s") is not None], 50.0,
+            [r["cold"].get("wall_s") for r in rows if r["cold"].get("wall_s") is not None],
+            50.0,
         ),
         "median_wall_warm": _percentile(
-            [r["warm"].get("wall_s") for r in rows if r["warm"].get("wall_s") is not None], 50.0,
+            [r["warm"].get("wall_s") for r in rows if r["warm"].get("wall_s") is not None],
+            50.0,
         ),
     }
 

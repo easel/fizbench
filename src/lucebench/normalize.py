@@ -174,9 +174,19 @@ def _infer_area(raw: dict[str, Any], source_path: Path | None) -> str:
     if source_path is not None and source_path.suffix == ".json":
         stem = source_path.stem
         # Per-area sweep files: <out>/<name>/ds4-eval.json etc.
-        if stem in {"ds4-eval", "code", "longctx", "agent", "agent_recorded",
-                    "agent_recorded_v1",
-                    "forge", "smoke", "gsm8k", "hellaswag", "truthfulqa-mc1"}:
+        if stem in {
+            "ds4-eval",
+            "code",
+            "longctx",
+            "agent",
+            "agent_recorded",
+            "agent_recorded_v1",
+            "forge",
+            "smoke",
+            "gsm8k",
+            "hellaswag",
+            "truthfulqa-mc1",
+        }:
             return stem
     suite = raw.get("suite")
     if isinstance(suite, str) and suite:
@@ -240,9 +250,7 @@ def _has_real_semantic_judge(raw: dict[str, Any]) -> bool:
     return isinstance(judges, dict) and bool(judges)
 
 
-def normalize_result(
-    raw: dict[str, Any], *, source_path: Path | None = None
-) -> CanonicalResult:
+def normalize_result(raw: dict[str, Any], *, source_path: Path | None = None) -> CanonicalResult:
     """Load a luce-bench result dict into the canonical schema.
 
     Detects legacy vs. current shape and remaps. Pass-rate fields are
@@ -275,8 +283,7 @@ def normalize_result(
     strict_passes = sum(
         1
         for r in rows
-        if r.graded.get("strict_pass")
-        or r.graded.get("pass")  # current shape uses just "pass"
+        if r.graded.get("strict_pass") or r.graded.get("pass")  # current shape uses just "pass"
     )
     format_passes = sum(1 for r in rows if r.graded.get("format_pass"))
     hints = sum(1 for r in rows if r.graded.get("semantic_hint"))

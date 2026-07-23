@@ -58,6 +58,7 @@ def _resolve_reply_reserve(card: dict[str, Any] | None) -> int:
             return reserve
     return _CLIENT_THINKING_DEFAULT_REPLY_RESERVE
 
+
 DEFAULT_SYSTEM_PROMPT = (
     "You are solving a hard benchmark question. Reason carefully. "
     "The final answer must follow the requested format exactly."
@@ -468,9 +469,7 @@ def run_case(
                 if not isinstance(delta, dict):
                     delta = {}
                 piece_content = delta.get("content") or ""
-                piece_reason = (
-                    delta.get("reasoning_content") or delta.get("reasoning") or ""
-                )
+                piece_reason = delta.get("reasoning_content") or delta.get("reasoning") or ""
                 if (piece_content or piece_reason) and ttft is None:
                     ttft = time.perf_counter() - t0
                 if piece_content:
@@ -555,9 +554,7 @@ def run_case(
     # original stream's server-side generation may keep running; we only
     # stopped reading. The continuation's answer is what the caller grades.
     if aborted:
-        partial_reasoning = (
-            "".join(reasoning_parts) if marking == "reasoning_content" else None
-        )
+        partial_reasoning = "".join(reasoning_parts) if marking == "reasoning_content" else None
         if partial_reasoning is None:
             # think_tags: reconstruct the reasoning slice from content.
             joined = "".join(content_parts)

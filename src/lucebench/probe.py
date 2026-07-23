@@ -259,8 +259,7 @@ def main() -> int:
         "url": args.url,
         # tz-aware UTC, rendered naive + "Z" to match the prior utcnow() output
         # (utcnow() is deprecated as of 3.12).
-        "run_at": _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None).isoformat()
-        + "Z",
+        "run_at": _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None).isoformat() + "Z",
         "rows": rows,
     }
     (out / "_summary.json").write_text(json.dumps(summary, indent=2))

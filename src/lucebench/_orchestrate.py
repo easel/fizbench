@@ -95,9 +95,7 @@ def _run_forge_area_to_dir(
         "rate": forge_summary.get("pass_rate", 0.0),
         "wall_total": sum(r.get("wall_seconds") or 0 for r in forge_rows),
         "wall_median": (
-            statistics.median([r.get("wall_seconds") or 0 for r in forge_rows])
-            if forge_rows
-            else 0
+            statistics.median([r.get("wall_seconds") or 0 for r in forge_rows]) if forge_rows else 0
         ),
     }
 
@@ -183,11 +181,7 @@ def _run_agent_recorded_to_dir(
         f"final_prefill_p50={summary.get('final_prefill_p50')}s",
         flush=True,
     )
-    turn_walls = [
-        turn.get("wall_s") or 0
-        for r in rows
-        for turn in (r.get("turns") or [])
-    ]
+    turn_walls = [turn.get("wall_s") or 0 for r in rows for turn in (r.get("turns") or [])]
     cold_walls = [r["cold"].get("wall_s") or 0 for r in rows]
     warm_walls = [r["warm"].get("wall_s") or 0 for r in rows]
     walls = turn_walls or (cold_walls + warm_walls)
@@ -465,9 +459,7 @@ def _run_sweep(args) -> int:
                 timeout=args.timeout,
                 max_tokens=args.max_tokens,
                 questions=args.questions,
-                restart_between_cases=getattr(
-                    args, "agent_recorded_restart", True
-                ),
+                restart_between_cases=getattr(args, "agent_recorded_restart", True),
                 replay_mode=getattr(args, "agent_recorded_replay_mode", "sequential"),
             )
             if aborted:
@@ -517,5 +509,3 @@ def _run_sweep(args) -> int:
     print(f"\n[lucebench] sweep complete → {out_root}", flush=True)
     print(md_text.rstrip(), flush=True)
     return 0
-
-

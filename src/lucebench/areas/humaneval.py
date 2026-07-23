@@ -126,7 +126,9 @@ def grade_completion(prompt: str, completion: str) -> dict[str, Any]:
     # parses per grader call.
     truncation_budget = min(32, len(completion_lines))
     for trim in range(truncation_budget + 1):
-        candidate = "".join(completion_lines[: len(completion_lines) - trim]) if trim else completion
+        candidate = (
+            "".join(completion_lines[: len(completion_lines) - trim]) if trim else completion
+        )
         for sep in ("", " ", "\n"):
             try:
                 ast.parse(prompt + sep + candidate)

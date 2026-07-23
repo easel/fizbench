@@ -39,9 +39,10 @@ case sizes. Cached re-runs are free.
 Environment requirement
 =======================
 
-``ANTHROPIC_API_KEY`` must be set. If absent the judge raises
-``JudgeUnavailable`` so callers can surface a crisp error pointing at
-the env var rather than a generic SDK auth failure.
+``ANTHROPIC_API_KEY`` must be set for the default SDK backend. For local
+benchmark runs, set ``LUCEBENCH_JUDGE_BACKEND=claude-cli`` or
+``LUCEBENCH_JUDGE_BACKEND=codex-cli`` to use an installed CLI as the
+judge instead.
 """
 
 from __future__ import annotations
@@ -51,6 +52,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +62,8 @@ from typing import Any
 # constant rather than env-driven by default so the grader version is a
 # stable function of the source tree.
 JUDGE_MODEL = "claude-sonnet-4-6"
+CLAUDE_CLI_MODEL = "claude-cli"
+CODEX_CLI_MODEL = "codex-cli"
 
 # The cache root. Lives outside the repo so re-running the bench across
 # different worktrees / branches still hits the same cache when the
@@ -246,6 +251,73 @@ def _write_cache(path: Path, payload: dict[str, Any]) -> None:
         pass
 
 
+def _requested_backend(_client_factory: Any) -> str:
+    """Return the configured judge backend."""
+    if _client_factory is not None:
+        return "anthropic"
+    return (os.environ.get("LUCEBENCH_JUDGE_BACKEND") or "anthropic").strip().lower()
+
+
+def _run_cli_judge(*, backend: str, user_msg: str, timeout_s: float) -> tuple[str, str]:
+    prompt = f"{_JUDGE_SYSTEM_PROMPT}\n\n{user_msg}"
+    if backend == "claude-cli":
+        exe = shutil.which(os.environ.get("LUCEBENCH_CLAUDE_BIN") or "claude")
+        if exe is None:
+            raise JudgeUnavailable(
+                "LUCEBENCH_JUDGE_BACKEND=claude-cli but `claude` is not on PATH."
+            )
+        cmd = [
+            exe,
+            "--print",
+            "--output-format",
+            "text",
+            "--no-session-persistence",
+            "--disable-slash-commands",
+            "--tools",
+            "",
+            "--system-prompt",
+            _JUDGE_SYSTEM_PROMPT,
+        ]
+        stdin = user_msg
+    elif backend == "codex-cli":
+        exe = shutil.which(os.environ.get("LUCEBENCH_CODEX_BIN") or "codex")
+        if exe is None:
+            raise JudgeUnavailable("LUCEBENCH_JUDGE_BACKEND=codex-cli but `codex` is not on PATH.")
+        cmd = [
+            exe,
+            "exec",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "read-only",
+            "-",
+        ]
+        stdin = prompt
+    else:
+        raise JudgeUnavailable(
+            "LUCEBENCH_JUDGE_BACKEND must be one of: anthropic, claude-cli, codex-cli."
+        )
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=stdin,
+            text=True,
+            capture_output=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise JudgeUnavailable(f"{backend} judge timed out after {timeout_s:.0f}s") from e
+    except OSError as e:
+        raise JudgeUnavailable(f"{backend} judge failed to start: {e}") from e
+
+    if proc.returncode != 0:
+        stderr = proc.stderr.strip()[:500]
+        raise JudgeUnavailable(f"{backend} judge exited {proc.returncode}: {stderr}")
+    return _parse_judge_output(proc.stdout)
+
+
 def judge_response(
     *,
     case_id: str,
@@ -277,7 +349,13 @@ def judge_response(
         reference_response=reference_response,
         candidate_response=candidate_response,
     )
-    key = _stable_hash(user_msg, reference_response, candidate_response)
+    backend = _requested_backend(_client_factory)
+    if backend == "claude-cli":
+        model = CLAUDE_CLI_MODEL
+    elif backend == "codex-cli":
+        model = CODEX_CLI_MODEL
+
+    key = _stable_hash(f"backend={backend}\n{user_msg}", reference_response, candidate_response)
     path = cache_root / f"{_safe_case_id(case_id)}__{key}.json"
     cached = _load_cached(path)
     if cached is not None:
@@ -290,7 +368,35 @@ def judge_response(
             error=cached.get("error"),
         )
 
-    # No cache. We need to call the API. Allow the test seam first.
+    # No cache. We need to invoke the configured judge. Allow the test seam first.
+    if backend in {"claude-cli", "codex-cli"}:
+        timeout_s = float(os.environ.get("LUCEBENCH_JUDGE_TIMEOUT_S") or "600")
+        try:
+            verdict, rationale = _run_cli_judge(
+                backend=backend, user_msg=user_msg, timeout_s=timeout_s
+            )
+            result = JudgeVerdict(
+                passed=verdict in _PASS_VERDICTS,
+                verdict=verdict,
+                rationale=rationale,
+                cached=False,
+                model=model,
+                error=None,
+            )
+        except JudgeUnavailable:
+            raise
+        except Exception as e:  # noqa: BLE001 - keep one bad judge call non-fatal
+            result = JudgeVerdict(
+                passed=False,
+                verdict="off_track",
+                rationale=f"judge invocation failed: {type(e).__name__}: {e}",
+                cached=False,
+                model=model,
+                error=f"{type(e).__name__}: {e}",
+            )
+        _write_cache(path, result.to_dict())
+        return result
+
     if _client_factory is None:
         if not os.environ.get("ANTHROPIC_API_KEY"):
             raise JudgeUnavailable(

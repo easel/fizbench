@@ -45,7 +45,7 @@ from typing import Any
 # ``qwen3``. Keep the keys lowercase — ``_detect_family`` lowercases the
 # model id before lookup.
 FAMILY_TOKENS: dict[str, dict[str, str]] = {
-    "qwen3":   {"think": "/think", "nothink": "/no_think"},
+    "qwen3": {"think": "/think", "nothink": "/no_think"},
     "qwen3.5": {"think": "/think", "nothink": "/no_think"},
     "qwen3.6": {"think": "/think", "nothink": "/no_think"},
 }

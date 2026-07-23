@@ -20,7 +20,7 @@ import pytest
 
 def _load_extractor():
     """Load the hyphen-named script as a module for testing."""
-    repo_root = Path(__file__).resolve().parents[2]
+    repo_root = Path(__file__).resolve().parents[1]
     script = repo_root / "scripts" / "extract-agentic-fixture.py"
     spec = importlib.util.spec_from_file_location("eaf", script)
     assert spec is not None and spec.loader is not None
@@ -37,7 +37,9 @@ def eaf():
 # ── synthetic session builders ──────────────────────────────────────
 
 
-def _write_claude_session(path: Path, *, sid: str = "test-session", turns: list[tuple[str, str]] | None = None) -> None:
+def _write_claude_session(
+    path: Path, *, sid: str = "test-session", turns: list[tuple[str, str]] | None = None
+) -> None:
     """Write a minimal Claude-shaped JSONL with the given (role, text) turns."""
     if turns is None:
         turns = [("user", "first user message")]
@@ -237,27 +239,50 @@ def test_multi_turn_scrubs_home_path(tmp_path: Path, eaf, monkeypatch: pytest.Mo
     )
     user_followup = "follow up: " + ("more content. " * 30)
     session.write_text(
-        json.dumps({
-            "type": "user", "sessionId": "s",
-            "cwd": str(home / "proj"),
-            "timestamp": "2026-05-29T00:00:00Z",
-            "message": {"content": leaky_body},
-        }) + "\n"
-        + json.dumps({
-            "type": "assistant", "sessionId": "s",
-            "timestamp": "2026-05-29T00:00:01Z",
-            "message": {"content": [{"type": "text", "text": asst_body}]},
-        }) + "\n"
-        + json.dumps({
-            "type": "user", "sessionId": "s",
-            "timestamp": "2026-05-29T00:00:02Z",
-            "message": {"content": user_followup},
-        }) + "\n"
-        + json.dumps({
-            "type": "assistant", "sessionId": "s",
-            "timestamp": "2026-05-29T00:00:03Z",
-            "message": {"content": [{"type": "text", "text": "final assistant reference body that is long enough to clear the 40 char threshold."}]},
-        }) + "\n"
+        json.dumps(
+            {
+                "type": "user",
+                "sessionId": "s",
+                "cwd": str(home / "proj"),
+                "timestamp": "2026-05-29T00:00:00Z",
+                "message": {"content": leaky_body},
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "type": "assistant",
+                "sessionId": "s",
+                "timestamp": "2026-05-29T00:00:01Z",
+                "message": {"content": [{"type": "text", "text": asst_body}]},
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "type": "user",
+                "sessionId": "s",
+                "timestamp": "2026-05-29T00:00:02Z",
+                "message": {"content": user_followup},
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "type": "assistant",
+                "sessionId": "s",
+                "timestamp": "2026-05-29T00:00:03Z",
+                "message": {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "final assistant reference body that is long enough to clear the 40 char threshold.",
+                        }
+                    ]
+                },
+            }
+        )
+        + "\n"
     )
     # Bucket sized so the slicer doesn't cross it on the first record
     # (which would snapshot an empty prefix and fail the v1 "min 3

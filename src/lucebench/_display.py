@@ -62,9 +62,7 @@ def _format_timing(row: dict, timings: dict, wall: float) -> str:
     prefill_ms = timings.get("prefill_ms")
     decode_ms = timings.get("decode_ms")
     ttft_seconds = row.get("ttft_seconds")
-    ttft_ms: float | None = (
-        ttft_seconds * 1000 if isinstance(ttft_seconds, int | float) else None
-    )
+    ttft_ms: float | None = ttft_seconds * 1000 if isinstance(ttft_seconds, int | float) else None
 
     if prefill_ms is not None and decode_ms is not None:
         return f"prefill={_fmt_ms(prefill_ms)} decode={_fmt_ms(decode_ms)}"

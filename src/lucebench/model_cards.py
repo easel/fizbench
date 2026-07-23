@@ -8,11 +8,9 @@ only arrived from ``/props.model_card`` on a lucebox server; against
 OpenRouter / MLX the client fell back to a hardcoded Qwen family guess and
 knew nothing about per-model terminators, reply reserves, or effort tiers.
 
-This module gives luce-bench a **card registry** resolvable by model id,
-mirroring the canonical cards in repo ``share/model_cards/``. The cards are
-embedded at build time (see ``pyproject.toml`` force-include) into the wheel
-as package data under ``lucebench/_model_cards/`` so the standalone PyPI
-build carries them without reaching the repo tree.
+This module gives luce-bench a **card registry** resolvable by model id. The
+cards are shipped as package data under ``lucebench/_model_cards/`` so
+standalone installs can resolve cards without reaching another repo tree.
 
 Resolution order (see :func:`resolve_card`):
   1. ``/props.model_card`` — authoritative when present (lucebox server told
@@ -31,7 +29,7 @@ disagrees with the card. The match selects *which* card to read; whether to
 TODO (Tier 2, deferred — see docs/client-thinking-budget.md):
   * client-side abort + re-prompt continuation
   * char/4 mid-stream reasoning-token estimate
-  * CI drift guard comparing packaged card hashes to share/model_cards/
+  * CI drift guard comparing packaged card hashes to the server card registry
 """
 
 from __future__ import annotations
@@ -101,9 +99,8 @@ def _bundled_cards() -> dict[str, dict[str, Any]]:
     Reads the package data embedded at build time under
     ``lucebench/_model_cards/*.json`` (``_schema.json`` excluded). The map
     is keyed by the file stem, which is already the server's normalized
-    form. Missing package (e.g. an editable install that hasn't run the
-    force-include) yields an empty map rather than raising — the resolver
-    then falls through to ``"none"``.
+    form. Missing package data yields an empty map rather than raising — the
+    resolver then falls through to ``"none"``.
     """
     from importlib import resources
 

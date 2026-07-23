@@ -63,10 +63,7 @@ def test_back_to_back_calls_preserve_order():
 
 def test_snake_case_and_hyphenated_verbs():
     """Snake_case (``get_country_info``) and kebab-case (``read-file``) names both parse."""
-    text = (
-        'call:get_country_info{country: "France"}'
-        'call:read-file{path: "foo.py"}'
-    )
+    text = 'call:get_country_info{country: "France"}call:read-file{path: "foo.py"}'
     calls = _parse_plain_text_tool_calls(text)
     assert [c["name"] for c in calls] == ["get_country_info", "read-file"]
 
@@ -92,7 +89,7 @@ def test_malformed_args_skipped_no_crash():
         'call:good{x: "ok"}'
         # Intentionally broken — bare value `??!` is neither a quoted
         # string nor a valid identifier-keyed value.
-        'call:bad{!!malformed!!}'
+        "call:bad{!!malformed!!}"
         'call:also_good{y: "ok"}'
     )
     calls = _parse_plain_text_tool_calls(text)
@@ -181,7 +178,7 @@ def test_underscore_prefix_call_verb():
 
 def test_underscore_prefix_among_back_to_back_calls():
     """Multiple invocations, some preceded by `_`, all should match."""
-    text = '_call:foo{x:1}call:bar{y:2}_call:baz{z:3}'
+    text = "_call:foo{x:1}call:bar{y:2}_call:baz{z:3}"
     calls = _parse_plain_text_tool_calls(text)
     names = [c["name"] for c in calls]
     assert names == ["foo", "bar", "baz"]

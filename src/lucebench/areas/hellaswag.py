@@ -25,9 +25,7 @@ from ._mc import build_mc_prompt, grade_mc_case
 # single ``GRADER_VERSION`` attribute off any area module.
 GRADER_VERSION = _MC_GRADER_VERSION
 
-FIXTURE_PATH = (
-    Path(__file__).resolve().parent.parent / "fixtures" / "hellaswag" / "cases.jsonl"
-)
+FIXTURE_PATH = Path(__file__).resolve().parent.parent / "fixtures" / "hellaswag" / "cases.jsonl"
 
 # Tight cap: each case only needs the answer letter. HellaSwag answers
 # rarely benefit from thinking — the task is "pick the plausible

@@ -50,7 +50,7 @@ def test_call_invocation_with_namespace_passes():
 
 def test_call_invocation_bare_verb_passes():
     """Without namespace prefix the bare ``call:<verb>{}`` still counts."""
-    g = grade_agent("", "I'd use call:read_file{path: \"foo.py\"} to start.")
+    g = grade_agent("", 'I\'d use call:read_file{path: "foo.py"} to start.')
     assert g["graded_pass"] is True
 
 

@@ -527,9 +527,7 @@ def main(argv: list[str] | None = None) -> int:
             if not isinstance(payload, dict):
                 continue
             payload["host"] = host_block
-            area_json.write_text(
-                json.dumps(payload, indent=2, default=str) + "\n"
-            )
+            area_json.write_text(json.dumps(payload, indent=2, default=str) + "\n")
 
         write_sweep_summary(
             out_root,

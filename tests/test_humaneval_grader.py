@@ -29,10 +29,7 @@ def test_completion_with_trailing_garbage_passes_after_trim():
     followed by junk (``return Falsestring\n`` — a leaked stop token /
     chat-template artifact). The grader must trim from the end and
     pass on the prefix that parses."""
-    prompt = (
-        "def has_close_elements(numbers, threshold):\n"
-        "    "
-    )
+    prompt = "def has_close_elements(numbers, threshold):\n    "
     completion = (
         "for i in range(len(numbers)):\n"
         "        for j in range(i + 1, len(numbers)):\n"

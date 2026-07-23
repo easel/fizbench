@@ -41,7 +41,9 @@ def test_gsm8k_area_registered():
 def test_grade_gsm8k_marker_pass():
     """Canonical `#### N` marker → strict pass."""
     case = {"id": "x", "expected": "18", "answer": "18"}
-    row = {"content": "Let me work this out... 5 * 2 = 10, then +2 = 12, then 12 / (2/3) = 18.\n#### 18"}
+    row = {
+        "content": "Let me work this out... 5 * 2 = 10, then +2 = 12, then 12 / (2/3) = 18.\n#### 18"
+    }
     g = gsm8k.grade_gsm8k_case(case, row)
     assert g["pass"] is True
     assert g["status"] == "passed"
@@ -99,7 +101,9 @@ def test_grade_gsm8k_no_number_format_error():
 def test_grade_gsm8k_marker_beats_later_text():
     """If the model emits `#### N` then keeps talking, the marker wins."""
     case = {"id": "x", "expected": "18", "answer": "18"}
-    row = {"content": "Working: 12 / (2/3) = 18.\n#### 18\n\nThough wait, maybe it could also be 19 or 20."}
+    row = {
+        "content": "Working: 12 / (2/3) = 18.\n#### 18\n\nThough wait, maybe it could also be 19 or 20."
+    }
     g = gsm8k.grade_gsm8k_case(case, row)
     assert g["pass"] is True
     assert g["given"] == "18"

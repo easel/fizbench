@@ -3,10 +3,8 @@
 Capability benchmarks for OpenAI-compatible chat-completion endpoints —
 10 evaluation areas (`smoke`, `ds4-eval`, `gsm8k`, `truthfulqa-mc1`,
 `hellaswag`, `code`, `longctx`, `agent`, `agent_recorded`, `forge`).
-Lives inside the [lucebox-hub] monorepo and publishes to PyPI on tagged
+Lives as a standalone benchmark harness and publishes to PyPI on tagged
 releases.
-
-[lucebox-hub]: https://github.com/luce-org/lucebox-hub
 
 ## Quick start
 
@@ -30,7 +28,7 @@ uvx luce-bench --areas ds4-eval --base-url http://127.0.0.1:8000
 Run an unreleased branch directly (e.g. to validate a PR before merge):
 
 ```bash
-uvx --from "git+https://github.com/luce-org/lucebox-hub@feat/lucebox-docker#subdirectory=luce-bench" \
+uvx --from "git+https://github.com/easel/luce-bench@main" \
   luce-bench --base-url http://127.0.0.1:8000
 ```
 
@@ -137,11 +135,11 @@ The luce-bench code itself is Apache-2.0.
 ## Contributing
 
 ```bash
-git clone https://github.com/luce-org/lucebox-hub
-cd lucebox-hub
+git clone https://github.com/easel/luce-bench
+cd luce-bench
 uv sync --extra dev
-uv run pytest luce-bench/tests/
-uv run ruff check luce-bench/src luce-bench/tests
+uv run pytest
+uv run ruff check src tests scripts
 ```
 
 CI runs the same matrix on Python 3.10–3.13 + a wheel-build check

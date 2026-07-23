@@ -28,9 +28,7 @@ from typing import Any
 # See lucebench.areas.ds4_eval.GRADER_VERSION for the bump policy.
 GRADER_VERSION = 1
 
-FIXTURE_PATH = (
-    Path(__file__).resolve().parent.parent / "fixtures" / "gsm8k" / "cases.jsonl"
-)
+FIXTURE_PATH = Path(__file__).resolve().parent.parent / "fixtures" / "gsm8k" / "cases.jsonl"
 
 # 0-shot GSM8K against modern instruct models routinely walks through
 # the CoT before emitting `#### N`. A 512 cap was truncating ~15-20% of

@@ -163,8 +163,7 @@ def _host_short(host: HostInfo | None) -> str:
         # Trim "NVIDIA GeForce " / "NVIDIA " prefixes for readability;
         # join every GPU with "+" so multi-GPU rigs are visibly distinct.
         short_names = [
-            (g.name or "?").replace("NVIDIA GeForce ", "").replace("NVIDIA ", "")
-            for g in host.gpus
+            (g.name or "?").replace("NVIDIA GeForce ", "").replace("NVIDIA ", "") for g in host.gpus
         ]
         parts.append("+".join(short_names))
     if not parts:
@@ -174,7 +173,9 @@ def _host_short(host: HostInfo | None) -> str:
     return " · ".join(parts)
 
 
-def _host_confounders(snapshots: list[tuple[str, dict[str, dict[str, Any]], HostInfo | None]]) -> list[str]:
+def _host_confounders(
+    snapshots: list[tuple[str, dict[str, dict[str, Any]], HostInfo | None]],
+) -> list[str]:
     """Return a list of confounder-warning lines for the compare header.
 
     Empty when all rows agree on wsl_version, full GPU lineup (every
@@ -219,6 +220,7 @@ def _host_confounders(snapshots: list[tuple[str, dict[str, dict[str, Any]], Host
                 f"{(name or '?')}@{plw}W" if plw is not None else (name or "?")
                 for name, plw in lineup
             )
+
         warnings.append(
             "⚠ confounder: hosts differ on host.gpus lineup "
             f"(values: {sorted(_fmt(lineup) for lineup in gpu_lineups)})"
@@ -307,7 +309,9 @@ def load_snapshot(path: Path) -> tuple[dict[str, dict[str, Any]], HostInfo | Non
     return out, host
 
 
-def fmt_summary_md(name: str, snapshot: dict[str, dict[str, Any]], host: HostInfo | None = None) -> str:
+def fmt_summary_md(
+    name: str, snapshot: dict[str, dict[str, Any]], host: HostInfo | None = None
+) -> str:
     lines = [f"# {name}"]
     if host is not None:
         lines.append(f"_host:_ {_host_short(host)} (source={host.source or 'unknown'})")
@@ -362,9 +366,7 @@ def fmt_compare_md(
             row_id = _row_identity(name, host)
             s = snap.get(area)
             if not s:
-                lines.append(
-                    f"| {row_id} | {host_label} | — | — | — | — | — | — | — |"
-                )
+                lines.append(f"| {row_id} | {host_label} | — | — | — | — | — | — | — |")
                 continue
             lines.append(
                 f"| {row_id} | {host_label} | {s['n']} | {s['pass']} | {s['rate']:.1f}% | "

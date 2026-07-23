@@ -625,9 +625,7 @@ def test_regrade_skips_props_and_metadata_files(tmp_path):
 
     from lucebench.regrade import main as regrade_main
 
-    rc = regrade_main(
-        [str(tmp_path / "run-A"), "--out", str(tmp_path / "r.md"), "--no-per-input"]
-    )
+    rc = regrade_main([str(tmp_path / "run-A"), "--out", str(tmp_path / "r.md"), "--no-per-input"])
     assert rc == 0
     md = (tmp_path / "r.md").read_text()
     # Exactly one grader-version table → exactly one input picked up.

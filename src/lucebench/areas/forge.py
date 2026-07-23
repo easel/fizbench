@@ -188,7 +188,7 @@ def _strip_plain_text_tool_calls(text: str) -> str:
         if brace_end is None:
             # Unbalanced — leave the rest as-is (we couldn't have
             # synthesized a ToolCall from this span anyway).
-            out.append(text[m.start():])
+            out.append(text[m.start() :])
             break
         pos = brace_end
     return "".join(out)
@@ -237,6 +237,7 @@ def _parse_plain_text_tool_calls(text: str) -> list[dict[str, Any]]:
         results.append({"name": name, "input": args})
         pos = brace_end
     return results
+
 
 # Vendored forge_eval lives next to this module (one level up, under
 # fixtures/). Insert the fixtures dir on sys.path so the package
@@ -473,9 +474,7 @@ def run_forge_area(
             if not tool_uses_present and text_join:
                 synthesized = _parse_plain_text_tool_calls(text_join)
                 for syn in synthesized:
-                    tool_calls_out.append(
-                        {"name": syn["name"], "arguments": syn["input"]}
-                    )
+                    tool_calls_out.append({"name": syn["name"], "arguments": syn["input"]})
 
             had_tool_calls = tool_uses_present or bool(synthesized)
             if had_tool_calls:
@@ -504,7 +503,8 @@ def run_forge_area(
                         reasoning=reasoning if i == 0 else None,
                     )
                     for i, block in enumerate(
-                        b for b in (getattr(response, "content", None) or [])
+                        b
+                        for b in (getattr(response, "content", None) or [])
                         if getattr(b, "type", None) == "tool_use"
                     )
                 ]

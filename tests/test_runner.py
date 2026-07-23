@@ -415,10 +415,10 @@ def _mock_sse_response(frames: list[dict | str], status: int = 200):
 
 def test_run_case_streaming_captures_ttft_and_concatenates_content():
     """A streamed response with 3 content deltas should:
-      * stamp ttft on the first delta with non-empty content
-      * concatenate all deltas into row["content"]
-      * pick up usage from the final chunk
-      * mark streaming=True
+    * stamp ttft on the first delta with non-empty content
+    * concatenate all deltas into row["content"]
+    * pick up usage from the final chunk
+    * mark streaming=True
     """
     case = {"id": "x", "source": "test", "kind": "integer", "question": "1+1?"}
     frames = [

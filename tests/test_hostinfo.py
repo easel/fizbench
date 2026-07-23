@@ -115,6 +115,7 @@ def test_probe_wsl_detection(monkeypatch: pytest.MonkeyPatch) -> None:
             if str(self) == "/proc/version":
                 return text
             return real_read_text(self, *a, **k)
+
         return fake
 
     monkeypatch.setattr(Path, "read_text", wrap("Linux ... 6.6.87.2-microsoft-standard-WSL2 ..."))
@@ -278,7 +279,10 @@ def test_probe_nvidia_parses_csv(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
     def fake_run(args: list[str], timeout_s: float = 5.0) -> str | None:
-        if args[:2] == ["nvidia-smi", "--query-gpu=name,memory.total,driver_version,compute_cap,power.limit"]:
+        if args[:2] == [
+            "nvidia-smi",
+            "--query-gpu=name,memory.total,driver_version,compute_cap,power.limit",
+        ]:
             return csv_value
         if args == ["nvidia-smi"]:
             return banner

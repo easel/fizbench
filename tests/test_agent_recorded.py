@@ -285,13 +285,13 @@ def test_pick_multi_turn_case_for_budget_safety_factor_excludes_near_ceiling():
     ]
     # raw_budget=126976 → effective=88883. small (64K) fits; borderline (102K) does not.
     picked = agent_recorded.pick_multi_turn_case_for_budget(cases, 126976)
-    assert picked["id"] == "small", f"safety_factor must exclude the borderline case, picked {picked}"
+    assert picked["id"] == "small", (
+        f"safety_factor must exclude the borderline case, picked {picked}"
+    )
 
     # Operator can override the safety factor — e.g. when the fixture
     # has been re-tokenized accurately and the approx is the truth.
-    picked2 = agent_recorded.pick_multi_turn_case_for_budget(
-        cases, 126976, safety_factor=1.0
-    )
+    picked2 = agent_recorded.pick_multi_turn_case_for_budget(cases, 126976, safety_factor=1.0)
     assert picked2["id"] == "borderline", "safety_factor=1.0 should allow borderline"
 
 
@@ -321,7 +321,11 @@ def test_grade_prefill_and_decode_falls_back_to_reasoning_content():
     reasoning_content still passes — the verifier is about the server
     serving N tokens, not where in the response shape the model put
     them."""
-    row = {"content": "", "reasoning_content": "I'd start by reading the relevant file.", "wall_s": 5.0}
+    row = {
+        "content": "",
+        "reasoning_content": "I'd start by reading the relevant file.",
+        "wall_s": 5.0,
+    }
     g = agent_recorded.grade_prefill_and_decode(row, min_response_chars=10)
     assert g["pass"] is True
 
@@ -368,7 +372,7 @@ def test_tool_mentioned_call_verb_is_case_insensitive_on_verb():
 
 def test_tool_mentioned_unrelated_verb_still_misses():
     """The expander should not give false positives on unrelated verbs."""
-    text = 'call:execute-bead:dance{}'
+    text = "call:execute-bead:dance{}"
     assert agent_recorded._tool_mentioned(text, "Read") is False
     assert agent_recorded._tool_mentioned(text, "Bash") is False
 
@@ -429,7 +433,9 @@ def test_multi_turn_runner_with_mocked_judge_and_http(tmp_path, monkeypatch):
             },
         },
         {
-            "choices": [{"message": {"content": "Final response, here's my plan."}, "finish_reason": "stop"}],
+            "choices": [
+                {"message": {"content": "Final response, here's my plan."}, "finish_reason": "stop"}
+            ],
             "usage": {
                 "prompt_tokens": 8000,
                 "completion_tokens": 50,
@@ -472,30 +478,35 @@ def test_multi_turn_runner_with_mocked_judge_and_http(tmp_path, monkeypatch):
     # shipped 48-case fixture in this unit test.
     fake_fixture = tmp_path / "multi_turn_cases.json"
     import json
-    fake_fixture.write_text(json.dumps({
-        "schema": "lucebox-bench-agent-recorded-multi-turn-v1",
-        "buckets": [8192],
-        "cases": [
+
+    fake_fixture.write_text(
+        json.dumps(
             {
-                "id": "test-case-1",
-                "source": "claude-code",
-                "kind": "multi-turn-replay",
-                "messages": [
-                    {"role": "user", "content": "Help me debug this"},
-                    {"role": "assistant", "content": "Sure, what error?"},
-                    {"role": "user", "content": "It crashes on startup"},
-                    {"role": "assistant", "content": "I would inspect the startup logs."},
-                    {"role": "user", "content": "The logs mention a missing config file."},
+                "schema": "lucebox-bench-agent-recorded-multi-turn-v1",
+                "buckets": [8192],
+                "cases": [
+                    {
+                        "id": "test-case-1",
+                        "source": "claude-code",
+                        "kind": "multi-turn-replay",
+                        "messages": [
+                            {"role": "user", "content": "Help me debug this"},
+                            {"role": "assistant", "content": "Sure, what error?"},
+                            {"role": "user", "content": "It crashes on startup"},
+                            {"role": "assistant", "content": "I would inspect the startup logs."},
+                            {"role": "user", "content": "The logs mention a missing config file."},
+                        ],
+                        "reference_response": "Let me look at the startup sequence and grep for any obvious crash paths.",
+                        "context_tokens_approx": 7900,
+                        "target_bucket_tokens": 8192,
+                        "n_messages": 5,
+                        "initial_state": {},
+                        "verifier": {"type": "cache-and-quality"},
+                    }
                 ],
-                "reference_response": "Let me look at the startup sequence and grep for any obvious crash paths.",
-                "context_tokens_approx": 7900,
-                "target_bucket_tokens": 8192,
-                "n_messages": 5,
-                "initial_state": {},
-                "verifier": {"type": "cache-and-quality"},
             }
-        ],
-    }))
+        )
+    )
 
     rows, summary = ar.run_agent_recorded_area(
         url="http://test.invalid",
@@ -544,7 +555,9 @@ def test_multi_turn_runner_exact_repeat_mode_keeps_full_prompt_probe(tmp_path, m
     from lucebench.grading.llm_judge import JudgeVerdict
 
     cold_response = {
-        "choices": [{"message": {"content": "Cold response, here's my plan."}, "finish_reason": "stop"}],
+        "choices": [
+            {"message": {"content": "Cold response, here's my plan."}, "finish_reason": "stop"}
+        ],
         "usage": {
             "prompt_tokens": 8000,
             "completion_tokens": 50,
@@ -557,7 +570,9 @@ def test_multi_turn_runner_exact_repeat_mode_keeps_full_prompt_probe(tmp_path, m
         },
     }
     warm_response = {
-        "choices": [{"message": {"content": "Warm response, same content."}, "finish_reason": "stop"}],
+        "choices": [
+            {"message": {"content": "Warm response, same content."}, "finish_reason": "stop"}
+        ],
         "usage": {
             "prompt_tokens": 8000,
             "completion_tokens": 50,
@@ -592,28 +607,33 @@ def test_multi_turn_runner_exact_repeat_mode_keeps_full_prompt_probe(tmp_path, m
 
     fake_fixture = tmp_path / "multi_turn_cases.json"
     import json
-    fake_fixture.write_text(json.dumps({
-        "schema": "lucebox-bench-agent-recorded-multi-turn-v1",
-        "buckets": [8192],
-        "cases": [
+
+    fake_fixture.write_text(
+        json.dumps(
             {
-                "id": "test-case-1",
-                "source": "claude-code",
-                "kind": "multi-turn-replay",
-                "messages": [
-                    {"role": "user", "content": "Help me debug this"},
-                    {"role": "assistant", "content": "Sure, what error?"},
-                    {"role": "user", "content": "It crashes on startup"},
+                "schema": "lucebox-bench-agent-recorded-multi-turn-v1",
+                "buckets": [8192],
+                "cases": [
+                    {
+                        "id": "test-case-1",
+                        "source": "claude-code",
+                        "kind": "multi-turn-replay",
+                        "messages": [
+                            {"role": "user", "content": "Help me debug this"},
+                            {"role": "assistant", "content": "Sure, what error?"},
+                            {"role": "user", "content": "It crashes on startup"},
+                        ],
+                        "reference_response": "Let me look at the startup sequence.",
+                        "context_tokens_approx": 7900,
+                        "target_bucket_tokens": 8192,
+                        "n_messages": 3,
+                        "initial_state": {},
+                        "verifier": {"type": "cache-and-quality"},
+                    }
                 ],
-                "reference_response": "Let me look at the startup sequence.",
-                "context_tokens_approx": 7900,
-                "target_bucket_tokens": 8192,
-                "n_messages": 3,
-                "initial_state": {},
-                "verifier": {"type": "cache-and-quality"},
             }
-        ],
-    }))
+        )
+    )
 
     rows, summary = ar.run_agent_recorded_area(
         url="http://test.invalid",
@@ -650,37 +670,49 @@ def test_multi_turn_runner_marks_judge_pending_without_reference(tmp_path, monke
     from lucebench.areas import agent_recorded as ar
 
     def fake_post(*, url, model, messages, max_tokens, auth_header="", timeout_s=600):
-        return ({
-            "choices": [{"message": {"content": "fine"}}],
-            "usage": {"completion_tokens": 1, "timings": {"prefill_ms": 100, "decode_ms": 50}},
-        }, 0.5)
+        return (
+            {
+                "choices": [{"message": {"content": "fine"}}],
+                "usage": {"completion_tokens": 1, "timings": {"prefill_ms": 100, "decode_ms": 50}},
+            },
+            0.5,
+        )
 
     monkeypatch.setattr(ar, "_http_post_chat_completions", fake_post)
     monkeypatch.setattr(ar, "_restart_lucebox_service", lambda **kw: (True, "ok"))
     monkeypatch.setattr(ar, "_health_wait", lambda url, timeout_s=120: True)
 
     import json
+
     fake_fixture = tmp_path / "no_ref.json"
-    fake_fixture.write_text(json.dumps({
-        "schema": "lucebox-bench-agent-recorded-multi-turn-v0",
-        "cases": [{
-            "id": "v0-case",
-            "source": "claude-code",
-            "kind": "multi-turn-replay",
-            "messages": [{"role": "user", "content": "hi"}],
-            "context_tokens_approx": 100,
-            "target_bucket_tokens": 8192,
-            "n_messages": 1,
-        }],
-    }))
+    fake_fixture.write_text(
+        json.dumps(
+            {
+                "schema": "lucebox-bench-agent-recorded-multi-turn-v0",
+                "cases": [
+                    {
+                        "id": "v0-case",
+                        "source": "claude-code",
+                        "kind": "multi-turn-replay",
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "context_tokens_approx": 100,
+                        "target_bucket_tokens": 8192,
+                        "n_messages": 1,
+                    }
+                ],
+            }
+        )
+    )
 
     # Judge should NEVER be called for a case lacking reference_response.
     def boom(**kw):  # pragma: no cover - asserted by absence of call
         raise AssertionError("judge should not be invoked without a reference")
 
     rows, summary = ar.run_agent_recorded_area(
-        url="http://test.invalid", model="test",
-        fixture_path=fake_fixture, mock_judge=boom,
+        url="http://test.invalid",
+        model="test",
+        fixture_path=fake_fixture,
+        mock_judge=boom,
     )
     assert len(rows) == 1
     assert rows[0]["judge"]["verdict"] == "judge_pending"
@@ -859,6 +891,7 @@ def test_extract_row_from_response_includes_cache_signal():
     """The row extractor pulls prefill/decode/prefix_len from the
     server's ``usage.timings`` block."""
     from lucebench.areas import agent_recorded as ar
+
     raw = {
         "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
         "usage": {

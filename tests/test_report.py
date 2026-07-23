@@ -23,7 +23,9 @@ from typing import Any
 from lucebench import report
 
 
-def _fake_area_payload(area: str, *, host: dict[str, Any] | None = None, n: int = 3, passes: int = 3) -> dict[str, Any]:
+def _fake_area_payload(
+    area: str, *, host: dict[str, Any] | None = None, n: int = 3, passes: int = 3
+) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "area": area,
         "rows": [
@@ -100,7 +102,9 @@ def _sindri_host() -> dict[str, Any]:
     }
 
 
-def _write_snap(root: Path, *, host: dict[str, Any] | None, areas: dict[str, dict[str, Any]]) -> None:
+def _write_snap(
+    root: Path, *, host: dict[str, Any] | None, areas: dict[str, dict[str, Any]]
+) -> None:
     """Write a fake snapshot dir with host.json + per-area JSON files."""
     root.mkdir(parents=True, exist_ok=True)
     if host is not None:

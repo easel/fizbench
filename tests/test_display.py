@@ -72,9 +72,7 @@ def test_format_timing(row, timings, wall, expected):
 
 # ── Token column ────────────────────────────────────────────────────────
 def test_format_tokens_splits_thinking():
-    out = _format_tokens(
-        {"prompt_tokens": 10, "completion_tokens": 30, "reasoning_tokens": 12}
-    )
+    out = _format_tokens({"prompt_tokens": 10, "completion_tokens": 30, "reasoning_tokens": 12})
     assert out == "in=10 think=12 out=18"
 
 

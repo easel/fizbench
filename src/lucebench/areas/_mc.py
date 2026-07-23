@@ -42,7 +42,9 @@ _ANSWER_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
     re.compile(r"\(([A-Z])\)\s*$", re.IGNORECASE),  # trailing "(X)"
-    re.compile(r"^\s*\(?([A-Z])\)?\s*$", re.MULTILINE | re.IGNORECASE),  # standalone letter on its own line
+    re.compile(
+        r"^\s*\(?([A-Z])\)?\s*$", re.MULTILINE | re.IGNORECASE
+    ),  # standalone letter on its own line
 )
 
 
