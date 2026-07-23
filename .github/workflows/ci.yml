@@ -29,10 +29,10 @@ jobs:
         run: uv sync --extra dev
 
       - name: Lint (ruff)
-        run: uv run ruff check src tests
+        run: uv run ruff check src tests scripts
 
       - name: Type-check format
-        run: uv run ruff format --check src tests
+        run: uv run ruff format --check src tests scripts
 
       - name: Test
         run: uv run pytest tests/ -v
@@ -40,7 +40,7 @@ jobs:
       - name: Build wheel + sdist
         run: uv build
 
-      - name: Verify wheel contents include fixtures
+      - name: Verify wheel contents include fixtures + model cards
         run: |
           uv run python -c "import zipfile; \
             wheels = [f for f in __import__('os').listdir('dist') if f.endswith('.whl')]; \
@@ -49,7 +49,8 @@ jobs:
             names = zf.namelist(); \
             print('\n'.join(sorted(names))); \
             assert any('ds4_eval_cases.json' in n for n in names), 'ds4 fixture missing'; \
-            assert any('humaneval/cases.json' in n for n in names), 'humaneval fixture missing'"
+            assert any('humaneval/cases.json' in n for n in names), 'humaneval fixture missing'; \
+            assert any('_model_cards/qwen3.6-27b.json' in n for n in names), 'model cards missing'"
 
       - name: Upload wheel artifact
         if: matrix.python-version == '3.12'

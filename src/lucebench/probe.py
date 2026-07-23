@@ -2,7 +2,7 @@
 
 Runs N preset request shapes against one model and one ds4-eval case, then
 dumps per-mode JSON (full response + usage + timings) and a summary row
-table. Standard tool behind `dflash/docs/experiments/thinking-control-protocol.md`.
+table. Standard tool behind `docs/experiments/thinking-control-protocol.md`.
 
 The point is comparability: same case, same model, same temperature, only
 the thinking-control fields vary. Outputs land under a snapshot dir so
@@ -257,7 +257,9 @@ def main() -> int:
         "case_id": args.case_id,
         "model": args.model,
         "url": args.url,
-        "run_at": _dt.datetime.utcnow().isoformat() + "Z",
+        # tz-aware UTC, rendered naive + "Z" to match the prior utcnow() output
+        # (utcnow() is deprecated as of 3.12).
+        "run_at": _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None).isoformat() + "Z",
         "rows": rows,
     }
     (out / "_summary.json").write_text(json.dumps(summary, indent=2))

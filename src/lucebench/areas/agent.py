@@ -41,6 +41,9 @@ import re
 from pathlib import Path
 from typing import Any
 
+# See lucebench.areas.ds4_eval.GRADER_VERSION for the bump policy.
+GRADER_VERSION = 1
+
 SCRIPT_DIR = Path(__file__).resolve().parent.parent
 FIXTURE_PATH = SCRIPT_DIR / "fixtures" / "agent_cases" / "cases.json"
 SYSTEM_PROMPT_DIR = SCRIPT_DIR / "fixtures" / "agent_prompts"
@@ -92,21 +95,30 @@ _APPLY_PATCH = re.compile(
     r"apply_patch|\*\*\* Begin Patch",
     re.IGNORECASE,
 )
+# Structured call emission: ``call:<verb>{args}`` or
+# ``call:<namespace>:<verb>{args}``. Models trained on custom tool
+# namespaces (codex-mini, DDX bead executor, etc.) emit this format
+# instead of the OpenAI-style JSON tool_use envelope. Recognized as a
+# fourth agent-shape class — same intent as ``"name": "Read"`` in the
+# JSON path, just a different serialization.
+_CALL_INVOCATION = re.compile(r"\bcall:[A-Za-z0-9_.:-]+\s*\{")
 
 
 def grade_agent(user_message: str, completion: str) -> dict[str, Any]:
     """Pass if the response is agent-shaped.
 
-    See module docstring for the three PASS classes. We deliberately
-    don't grade *correctness* of the agent's plan — this probe is purely
-    "is the model engaging as an agent at all". Correctness is what
-    --area swe is for (when it lands).
+    See module docstring for the four PASS classes (code fence, JSON
+    tool call, apply_patch envelope, structured call:<verb>{} emission).
+    We deliberately don't grade *correctness* of the agent's plan —
+    this probe is purely "is the model engaging as an agent at all".
+    Correctness is what --area swe is for (when it lands).
     """
     text = completion or ""
     has_code_fence = bool(_CODE_FENCE.search(text))
     has_tool_call = bool(_JSON_TOOL_CALL.search(text))
     has_apply_patch = bool(_APPLY_PATCH.search(text))
-    pass_any = has_code_fence or has_tool_call or has_apply_patch
+    has_call_invocation = bool(_CALL_INVOCATION.search(text))
+    pass_any = has_code_fence or has_tool_call or has_apply_patch or has_call_invocation
     nonempty = len(text.strip()) >= 16
     return {
         "graded_pass": pass_any and nonempty,
@@ -123,7 +135,13 @@ def grade_agent(user_message: str, completion: str) -> dict[str, Any]:
 
 def grade_agent_case(case: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
     """Wrap grade_agent to match the lucebench.cli runner shape."""
-    completion = row.get("content") or ""
+    # Mirror the MC grader: prefer visible ``content``, but fall back to
+    # ``reasoning_content`` when content is empty so think-mode models
+    # whose entire reply lands in the reasoning channel aren't graded
+    # against the empty string.
+    content = row.get("content") or ""
+    reasoning = row.get("reasoning_content") or ""
+    completion = content if content.strip() else reasoning
     g = grade_agent(case.get("user_message", ""), completion)
     return {
         "pass": g["graded_pass"],
