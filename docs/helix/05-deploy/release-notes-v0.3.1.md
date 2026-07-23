@@ -28,3 +28,7 @@ runs on version tags so trusted-publishing can fire.
 uvx --from "git+https://github.com/easel/luce-bench@v0.3.1" \
   luce-bench --base-url http://127.0.0.1:8000
 ```
+
+# v0.3.2
+
+Exclude hatch-generated `_version.py` from ruff format so tag CI stays green.
