@@ -10,26 +10,20 @@ ddx:
 
 # Runbook — PyPI trusted publishing
 
-**Status**: blocked on human PyPI configuration (2026-07-23)  
-**Symptom**: tag CI `publish` job fails; package absent on pypi.org  
-**Error** (tag `v0.3.2` run):
+**Status**: **live** (2026-07-24) — first publish `v0.3.3` → PyPI `lucebench==0.3.3`  
+**Historical symptom** (pre-fix, tag `v0.3.2`): `invalid-publisher` until pending
+publisher was configured for `easel/lucebench` + `ci.yml` + env `pypi`.
 
-```text
-invalid-publisher: valid token, but no corresponding publisher
-(Publisher with matching claims was not found)
-```
-
-## What already works
+## What works
 
 | Piece | State |
 |-------|--------|
-| GitHub Environment `pypi` | exists (`repos/easel/lucebench/environments`) |
+| GitHub Environment `pypi` | exists |
 | Workflow job `publish` | `.github/workflows/ci.yml` — `id-token: write`, `environment: pypi` |
 | Trigger | `push` tags matching `v*` |
-| Test matrix on tag | green on v0.3.2 |
-| Package on PyPI / TestPyPI | **404 — not published** |
-| Distribution name | **`lucebench`** (matches import package) |
-| GitHub repository | **`easel/lucebench`** (renamed from `luce-bench`) |
+| Package on PyPI | **https://pypi.org/project/lucebench/** |
+| Distribution name | **`lucebench`** |
+| GitHub repository | **`easel/lucebench`** |
 
 ## OIDC claims (configure publisher to match)
 

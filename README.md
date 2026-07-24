@@ -25,26 +25,18 @@ Areas: `smoke`, `ds4-eval`, `gsm8k`, `truthfulqa-mc1`, `hellaswag`,
 
 ## Install
 
-> **PyPI status (2026-07-23):** package name reserved in CI, but trusted
-> publishing is not configured on pypi.org yet (`invalid-publisher` on
-> tag runs). **Use the git pin until**
-> [`docs/helix/05-deploy/runbook-pypi-trusted-publishing.md`](docs/helix/05-deploy/runbook-pypi-trusted-publishing.md)
-> is completed.
-
 ```bash
-# Current reliable install — pin a release tag
-uvx --from "git+https://github.com/easel/lucebench@v0.3.2" \
-  lucebench --base-url http://127.0.0.1:8000
+uvx lucebench --base-url http://127.0.0.1:8000   # one-shot, no venv pollution
+uv add lucebench                                   # uv-managed project
+pip install lucebench                              # plain pip
+pip install 'lucebench[dev]'                       # + pytest, ruff for contributors
 
-# Unreleased main
+# Unreleased main (or a PR branch)
 uvx --from "git+https://github.com/easel/lucebench@main" \
   lucebench --base-url http://127.0.0.1:8000
-
-# After PyPI is live (see runbook)
-# uvx lucebench --base-url http://127.0.0.1:8000
-# uv add lucebench
-# pip install lucebench
 ```
+
+PyPI: https://pypi.org/project/lucebench/ · latest tag `v0.3.3`.
 
 `anthropic` is a hard runtime dependency (forge + default judge path).
 The legacy `[forge]` extra still resolves as an empty alias.
@@ -56,23 +48,19 @@ stale caches are easy to spot.
 
 ```bash
 # Smoke (3 cases) — default when --areas is omitted
-uvx --from "git+https://github.com/easel/lucebench@v0.3.2" \
-  lucebench --base-url http://127.0.0.1:8000
+uvx lucebench --base-url http://127.0.0.1:8000
 
 # Progressive post-change gate (host + levels)
-uvx --from "git+https://github.com/easel/lucebench@v0.3.2" \
-  lucebench snapshot --level level1 \
+uvx lucebench snapshot --level level1 \
   --base-url http://127.0.0.1:8000 --name my-machine
 
 # OpenRouter
 export OPENROUTER_API_KEY=sk-or-...
-uvx --from "git+https://github.com/easel/lucebench@v0.3.2" \
-  lucebench --base-url https://openrouter.ai/api \
+uvx lucebench --base-url https://openrouter.ai/api \
   --model qwen/qwen3.6-27b --auth-env OPENROUTER_API_KEY
 
 # Multi-area sweep (see "areas all" policy below)
-uvx --from "git+https://github.com/easel/lucebench@v0.3.2" \
-  lucebench --areas all --name my-machine \
+uvx lucebench --areas all --name my-machine \
   --base-url http://127.0.0.1:8000
 ```
 

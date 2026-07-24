@@ -30,7 +30,9 @@ agent loops (fizeau/terminal-bench).
 | CONTRACT-001 CLI / CONTRACT-002 envelope | `02-design/contracts/` |
 | PyPI runbook (human gate) | `05-deploy/runbook-pypi-trusted-publishing.md` |
 
-**Next (remaining for usable external)**:
-1. **Human**: configure PyPI pending trusted publisher per runbook → re-run tag publish.
-2. Flip README primary install to bare `uvx lucebench` once PyPI 200.
-3. Optional: P1 FEATs (agent_recorded dual-use, thinking cards) after announce.
+**External release**: **v0.3.3 on PyPI** (`pip install lucebench` / `uvx lucebench`).
+
+**Next (optional)**:
+1. P1 FEATs (agent_recorded dual-use, thinking cards, probe polish).
+2. `@covers` AC citation on tests when tightening traceability.
+3. Announce / topics polish as needed.
