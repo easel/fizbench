@@ -28,6 +28,7 @@ import argparse
 import contextlib
 import datetime as _dt
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -38,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from fizbench import __version__
+from fizbench._preflight import resolve_endpoint_max_ctx
 from fizbench.cli import (
     AREAS,
     _run_forge_area_to_dir,
@@ -203,6 +205,8 @@ def _run_areas(
     thinking_style: str = "auto",
     longctx_tier: str = "full",
     forge_transport: str = "auto",
+    max_ctx: int | None = None,
+    max_ctx_source: str | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Iterate ``(area, n_cap)`` tuples, returning ``(summary_areas, aborted)``."""
     summary_areas: list[dict[str, Any]] = []
@@ -256,6 +260,12 @@ def _run_areas(
         }
         if longctx_tier != "full":
             std_kwargs["longctx_tier"] = longctx_tier
+        if area == "longctx" and max_ctx is not None:
+            sig_params = inspect.signature(_run_standard_area_to_dir).parameters
+            if "max_ctx" in sig_params:
+                std_kwargs["max_ctx"] = max_ctx
+            if "max_ctx_source" in sig_params and max_ctx_source is not None:
+                std_kwargs["max_ctx_source"] = max_ctx_source
         row, aborted = _run_standard_area_to_dir(area, **std_kwargs)
         if aborted:
             return summary_areas, True
@@ -386,6 +396,13 @@ def main(argv: list[str] | None = None) -> int:
         help="Long-context tier subset ('quick' for 32k/64k, 'full' for 32k-256k).",
     )
     ap.add_argument(
+        "--max-ctx",
+        type=int,
+        default=None,
+        help="Explicit endpoint context limit (tokens). Overrides /props n_ctx / "
+        "max_model_len when gating longctx tiers.",
+    )
+    ap.add_argument(
         "--forge-transport",
         choices=["auto", "openai", "anthropic"],
         default="auto",
@@ -400,6 +417,9 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     ns = ap.parse_args(argv)
+
+    if ns.max_ctx is not None and ns.max_ctx <= 0:
+        ap.error("--max-ctx must be > 0")
 
     if ns.baselines and ns.level != "level3":
         print(
@@ -511,6 +531,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[fizbench snapshot] --model default → '{resolved}'", flush=True)
 
     server_honors = bool(props.get("model_card_source")) if props else False
+    effective_max_ctx, max_ctx_source = resolve_endpoint_max_ctx(
+        cli_max_ctx=ns.max_ctx,
+        props=props,
+    )
 
     # Capture stdio to the snapshot dir for post-mortem while still
     # streaming to the user's terminal. The captures are best-effort —
@@ -547,6 +571,8 @@ def main(argv: list[str] | None = None) -> int:
             thinking_style=ns.thinking_style,
             longctx_tier=ns.longctx_tier,
             forge_transport=ns.forge_transport,
+            max_ctx=effective_max_ctx,
+            max_ctx_source=max_ctx_source,
         )
         # Inject the host block into every per-area JSON so individual
         # files self-describe after being moved out of the snapshot dir

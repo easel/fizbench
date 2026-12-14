@@ -222,16 +222,18 @@ def _run_standard_area_to_dir(
     model_card: dict[str, Any] | None = None,
     card_source: str | None = None,
     card_stem: str | None = None,
+    max_ctx: int | None = None,
+    max_ctx_source: str | None = None,
 ) -> tuple[dict[str, Any] | None, bool]:
     """Drive a single stdlib area into ``<out_root>/<area>.json``.
 
     Returns ``(summary_row, aborted)`` where ``aborted`` is ``True`` when
     the fail-fast guard tripped on the first case (server unreachable).
     """
+    from fizbench.areas import longctx as _longctx
+
     cfg = AREAS[area]
     if area == "longctx":
-        from fizbench.areas import longctx as _longctx
-
         cases = _longctx.load_longctx_cases(tier=longctx_tier)
     else:
         cases = cfg["load"]()
@@ -255,6 +257,21 @@ def _run_standard_area_to_dir(
     sampling = sampling or {}
     rows: list[dict[str, Any]] = []
     for idx, case in enumerate(cases, start=1):
+        if (
+            area == "longctx"
+            and max_ctx is not None
+            and isinstance(case.get("target_tokens"), int)
+            and case["target_tokens"] > max_ctx
+        ):
+            row = _longctx.build_skipped_ctx_limit_row(
+                case,
+                effective_max_ctx=max_ctx,
+                max_ctx_source=max_ctx_source or "unknown",
+            )
+            graded = row["graded"]
+            rows.append(row)
+            print(format_row(idx, row, graded), flush=True)
+            continue
         row = run_case(
             url=url,
             case=case,
@@ -296,25 +313,28 @@ def _run_standard_area_to_dir(
             )
             return None, True
 
-    pass_n = sum(1 for r in rows if r["pass"])
-    rate = 100 * pass_n / len(rows) if rows else 0
-    walls = [r.get("wall_seconds") or 0 for r in rows]
+    scored_rows = [r for r in rows if not _longctx.is_skipped_ctx_limit_row(r)]
+    skipped_n = len(rows) - len(scored_rows)
+    pass_n = sum(1 for r in scored_rows if r["pass"])
+    rate = 100 * pass_n / len(scored_rows) if scored_rows else 0.0
+    walls = [r.get("wall_seconds") or 0 for r in scored_rows]
     wall_total = sum(walls)
-    wall_median = statistics.median(walls) if walls else 0
+    wall_median = statistics.median(walls) if walls else 0.0
+    skip_suffix = f" skipped_ctx_limit={skipped_n}" if skipped_n else ""
     print(
         f"[fizbench] area={area} pass_rate={rate:.2f}% "
-        f"({pass_n}/{len(rows)}) wall_total={wall_total:.0f}s",
+        f"({pass_n}/{len(scored_rows)}){skip_suffix} wall_total={wall_total:.0f}s",
         flush=True,
     )
 
     requested_mode = "think" if chosen_think else "nothink"
-    honored, contradicting = verify_thinking_control(rows, requested_mode)
-    injection_summary = _summarize_injection(rows)
+    honored, contradicting = verify_thinking_control(scored_rows, requested_mode)
+    injection_summary = _summarize_injection(scored_rows)
     if not honored:
         host = url.split("://", 1)[1].split("/", 1)[0] if "://" in url else url
         print(
             f"[fizbench] WARNING: thinking control not honored at {host} — "
-            f"{contradicting}/{len(rows)} rows in {requested_mode} mode have "
+            f"{contradicting}/{len(scored_rows)} rows in {requested_mode} mode have "
             f"non-empty reasoning. Consider --prompt-thinking-control=on or "
             f"pick a model card with an explicit thinking_control block.",
             file=sys.stderr,
@@ -322,58 +342,62 @@ def _run_standard_area_to_dir(
         )
 
     terse = _terse_rows(rows)
-    ttfts = [r["ttft_seconds"] for r in rows if isinstance(r.get("ttft_seconds"), int | float)]
+    ttfts = [
+        r["ttft_seconds"] for r in scored_rows if isinstance(r.get("ttft_seconds"), int | float)
+    ]
     ttft_median = statistics.median(ttfts) if ttfts else None
     cached_vals = [
-        r["cached_read_tokens"] for r in rows if isinstance(r.get("cached_read_tokens"), int)
+        r["cached_read_tokens"] for r in scored_rows if isinstance(r.get("cached_read_tokens"), int)
     ]
     cached_total = sum(cached_vals) if cached_vals else None
     reasoning_vals = [
-        r["reasoning_tokens"] for r in rows if isinstance(r.get("reasoning_tokens"), int)
+        r["reasoning_tokens"] for r in scored_rows if isinstance(r.get("reasoning_tokens"), int)
     ]
     reasoning_total = sum(reasoning_vals) if reasoning_vals else None
-    (out_root / f"{area}.json").write_text(
-        json.dumps(
-            {
-                "fizbench_version": __version__,
-                "area": area,
-                "url": url,
-                "model": model,
-                "think": chosen_think,
-                "stream": effective_stream,
-                "thinking_style": thinking_style,
-                "max_tokens": chosen_max_tokens,
-                "n": len(rows),
-                "pass": pass_n,
-                "pass_rate": rate,
-                "wall_total": wall_total,
-                "wall_median": wall_median,
-                "ttft_median": ttft_median,
-                "cached_read_tokens_total": cached_total,
-                "reasoning_tokens_total": reasoning_total,
-                "thinking_control_requested": requested_mode,
-                "thinking_control_honored": honored,
-                "contradicting_rows": contradicting,
-                "thinking_control_injection": injection_summary,
-                "rows": terse,
-            },
-            indent=2,
-        )
-    )
-    return (
-        {
-            "area": area,
-            "n": len(rows),
-            "pass": pass_n,
-            "rate": rate,
-            "wall_total": wall_total,
-            "wall_median": wall_median,
-            "ttft_median": ttft_median,
-            "cached_read_tokens_total": cached_total,
-            "reasoning_tokens_total": reasoning_total,
-        },
-        False,
-    )
+    area_payload: dict[str, Any] = {
+        "fizbench_version": __version__,
+        "area": area,
+        "url": url,
+        "model": model,
+        "think": chosen_think,
+        "stream": effective_stream,
+        "thinking_style": thinking_style,
+        "max_tokens": chosen_max_tokens,
+        "n": len(scored_rows),
+        "n_total": len(rows),
+        "skipped_ctx_limit": skipped_n,
+        "pass": pass_n,
+        "pass_rate": rate,
+        "wall_total": wall_total,
+        "wall_median": wall_median,
+        "ttft_median": ttft_median,
+        "cached_read_tokens_total": cached_total,
+        "reasoning_tokens_total": reasoning_total,
+        "thinking_control_requested": requested_mode,
+        "thinking_control_honored": honored,
+        "contradicting_rows": contradicting,
+        "thinking_control_injection": injection_summary,
+        "rows": terse,
+    }
+    if area == "longctx" or max_ctx is not None or skipped_n:
+        area_payload["max_ctx"] = max_ctx
+        area_payload["max_ctx_source"] = max_ctx_source
+    (out_root / f"{area}.json").write_text(json.dumps(area_payload, indent=2))
+    summary_row: dict[str, Any] = {
+        "area": area,
+        "n": len(scored_rows),
+        "pass": pass_n,
+        "rate": rate,
+        "wall_total": wall_total,
+        "wall_median": wall_median,
+        "ttft_median": ttft_median,
+        "cached_read_tokens_total": cached_total,
+        "reasoning_tokens_total": reasoning_total,
+    }
+    if skipped_n:
+        summary_row["n_total"] = len(rows)
+        summary_row["skipped_ctx_limit"] = skipped_n
+    return summary_row, False
 
 
 def write_sweep_summary(
@@ -531,6 +555,8 @@ def _run_sweep(args) -> int:
             model_card=getattr(args, "resolved_card", None),
             card_source=getattr(args, "card_source", None),
             card_stem=getattr(args, "card_stem", None),
+            max_ctx=getattr(args, "effective_max_ctx", None),
+            max_ctx_source=getattr(args, "max_ctx_source", None),
         )
         if aborted:
             return 3

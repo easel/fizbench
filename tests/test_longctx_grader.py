@@ -158,3 +158,106 @@ def test_structured_needle_recall_pass_partial_and_decoy_fail() -> None:
     assert g_bad["pass"] is False
     assert g_bad["given"] == "parse_fail"
     assert g_bad["recall"] == 0.0
+
+
+def test_longctx_matching_is_case_sensitive_and_budget_reserves_wrapper() -> None:
+    """P2-4: Wrong-case recall fails and wrapper/needle chars fit within target budget."""
+    from fizbench.areas.longctx import CHARS_PER_TOKEN, LONGCTX_CASES, build_needle_case
+
+    case = build_needle_case(
+        case_id="case-sensitive-check",
+        target_tokens=512,
+        facts=[("rotation_code", "KESTREL-7492-NORTH", "cobalt-router", 0.50)],
+    )
+    assert case["prompt_chars"] == len(case["prompt"])
+    assert case["prompt_chars"] == 512 * CHARS_PER_TOKEN
+
+    wrong_case = '{"rotation_code": "kestrel-7492-north"}'
+    g_wrong = grade_longctx_case(case, _row(wrong_case))
+    assert g_wrong["pass"] is False
+    assert g_wrong["matched_facts"] == 0
+    assert g_wrong["status"] == "failed"
+
+    exact_case = '{"rotation_code": "KESTREL-7492-NORTH"}'
+    g_right = grade_longctx_case(case, _row(exact_case))
+    assert g_right["pass"] is True
+    assert g_right["strict_pass"] is True
+
+    for frontier_case in LONGCTX_CASES:
+        assert frontier_case["prompt_chars"] == len(frontier_case["prompt"])
+        assert frontier_case["prompt_chars"] == frontier_case["target_tokens"] * CHARS_PER_TOKEN
+
+
+def test_longctx_skipped_ctx_limit_discovery_and_pass_rate_exclusion() -> None:
+    """P1-3: max_ctx discovery + skipped_ctx_limit excluded from normalize/report/regrade denominators."""
+    from fizbench._preflight import extract_max_ctx_from_props, resolve_endpoint_max_ctx
+    from fizbench._thinking import verify_thinking_control
+    from fizbench.areas.longctx import build_skipped_ctx_limit_row, load_longctx_cases
+    from fizbench.normalize import normalize_result
+    from fizbench.regrade import regrade_result
+    from fizbench.report import _row_stats
+
+    assert extract_max_ctx_from_props({"n_ctx": 32768}) == (32768, "props.n_ctx")
+    assert extract_max_ctx_from_props({"max_model_len": 65536}) == (65536, "props.max_model_len")
+    assert extract_max_ctx_from_props({"default_generation_settings": {"n_ctx": 16384}}) == (
+        16384,
+        "props.default_generation_settings.n_ctx",
+    )
+    assert extract_max_ctx_from_props({"runtime": {"max_ctx": 32768}}) == (
+        32768,
+        "props.runtime.max_ctx",
+    )
+    assert resolve_endpoint_max_ctx(cli_max_ctx=4096, props={"n_ctx": 32768}) == (4096, "cli")
+
+    cases = load_longctx_cases(tier="quick")
+    c32 = next(c for c in cases if c["target_tokens"] == 32768)
+    c64 = next(c for c in cases if c["target_tokens"] == 65536)
+
+    skipped_row = build_skipped_ctx_limit_row(
+        c64,
+        effective_max_ctx=32768,
+        max_ctx_source="props.n_ctx",
+    )
+    assert skipped_row["status"] == "skipped_ctx_limit"
+    assert skipped_row["graded"]["status"] == "skipped_ctx_limit"
+    assert skipped_row["max_ctx"] == 32768
+    assert skipped_row["max_ctx_source"] == "props.n_ctx"
+    assert skipped_row["pass"] is False
+
+    import json
+
+    passed_row = {
+        "case_id": c32["id"],
+        "source": c32["source"],
+        "kind": c32["kind"],
+        "content": json.dumps(c32["expected_facts"]),
+        "wall_seconds": 1.0,
+        "reasoning_tokens": 5,
+        "graded": {"pass": True, "strict_pass": True, "format_pass": True, "status": "passed"},
+    }
+
+    honored, contradicting = verify_thinking_control([passed_row, skipped_row], "think")
+    assert honored is True
+    assert contradicting == 0
+
+    canon = normalize_result(
+        {
+            "fizbench_version": "0.3.0",
+            "area": "longctx",
+            "pass_rate": 100.0,
+            "rows": [passed_row, skipped_row],
+        }
+    )
+    assert canon.n == 1
+    assert canon.strict_pass_rate == 1.0
+    assert canon.metrics["skipped_ctx_limit"] == 1
+
+    stats = _row_stats(canon)
+    assert stats["n"] == 1
+    assert stats["pass"] == 1
+    assert stats["rate"] == 100.0
+
+    regraded = regrade_result(canon)
+    assert regraded.n == 1
+    assert regraded.strict_pass_rate == 1.0
+    assert regraded.rows[1].graded["status"] == "skipped_ctx_limit"

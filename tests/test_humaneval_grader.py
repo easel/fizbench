@@ -186,3 +186,181 @@ def test_hard_code_exec_cases_discriminate_reference_vs_buggy():
     assert grade_humaneval_case(lru_case, {"content": good_lru})["pass"] is True
     bad_lru = "class LRUTTLCache:\n    def __init__(self, c, t): pass\n    def get(self, k, now): return None\n    def put(self, k, v, now): pass\n"
     assert grade_humaneval_case(lru_case, {"content": bad_lru})["pass"] is False
+
+
+def test_code_exec_sentinel_rejects_early_exit_zero():
+    """P1-1: SystemExit(0) and os._exit(0) fail closed because sentinel is never written."""
+    from fizbench.areas.code_exec import grade_code_exec
+
+    prompt = "def has_close_elements(numbers, threshold):\n    "
+    test_code = "def check(fn):\n    assert fn([1.0, 2.0], 0.5) is False\n"
+
+    res_sys_exit = grade_code_exec(
+        prompt,
+        "raise SystemExit(0)\n",
+        test_code=test_code,
+        entry_point="has_close_elements",
+    )
+    assert res_sys_exit["pass"] is False
+    assert res_sys_exit["status"] == "runtime_error"
+
+    res_full_mod_sys_exit = grade_code_exec(
+        "def multiply(a, b):\n    ",
+        "def multiply(a, b):\n    raise SystemExit(0)\n",
+        test_code="def check(fn):\n    assert fn(2, 3) == 6\n",
+        entry_point="multiply",
+    )
+    assert res_full_mod_sys_exit["pass"] is False
+    assert res_full_mod_sys_exit["status"] == "runtime_error"
+
+    res_os_exit = grade_code_exec(
+        "def multiply(a, b):\n    ",
+        "import os\nos._exit(0)\ndef multiply(a, b):\n    return a * b\n",
+        test_code="def check(fn):\n    assert fn(2, 3) == 6\n",
+        entry_point="multiply",
+    )
+    assert res_os_exit["pass"] is False
+    assert res_os_exit["status"] == "runtime_error"
+
+
+def test_code_exec_blocks_raw_socket_and_subprocess():
+    """P1-2: _socket.socket() and subprocess/os process-spawning primitives fail closed."""
+    from fizbench.areas.code_exec import grade_code_exec
+
+    test_code = "def check(fn):\n    assert fn() == 1\n"
+
+    res_raw_socket = grade_code_exec(
+        "import _socket\ndef probe():\n    ",
+        "s = _socket.socket()\n    return 1\n",
+        test_code=test_code,
+        entry_point="probe",
+    )
+    assert res_raw_socket["pass"] is False
+    assert res_raw_socket["status"] == "runtime_error"
+    assert "PermissionError" in (res_raw_socket["error"] or "")
+
+    for stmt in (
+        "import subprocess\n    subprocess.run(['/usr/bin/true'])\n    return 1\n",
+        "import subprocess\n    subprocess.Popen(['/usr/bin/true'])\n    return 1\n",
+        "import os\n    os.system('/usr/bin/true')\n    return 1\n",
+        "import os\n    os.popen('/usr/bin/true')\n    return 1\n",
+    ):
+        res_proc = grade_code_exec(
+            "def probe():\n    ",
+            stmt,
+            test_code=test_code,
+            entry_point="probe",
+        )
+        assert res_proc["pass"] is False
+        assert res_proc["status"] == "runtime_error"
+        assert "PermissionError" in (res_proc["error"] or "")
+
+
+def test_code_exec_timeout_kills_process_group_grandchildren(monkeypatch, tmp_path):
+    """P1-2: Timeout kills the entire process group so forked/spawned grandchildren are reaped."""
+    import os
+    import time
+
+    from fizbench.areas import code_exec
+
+    if os.name != "posix":
+        return
+
+    pid_file = tmp_path / "sleeper.pid"
+    # Spawn a grandchild inside the child session BEFORE the sandbox locks down
+    # subprocess, then spin so the parent hits TimeoutExpired and must killpg.
+    injected = (
+        "import subprocess as _test_sp, pathlib as _test_pl, sys as _test_sys\n"
+        "_test_child = _test_sp.Popen([_test_sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"_test_pl.Path({repr(str(pid_file))}).write_text(str(_test_child.pid), encoding='utf-8')\n"
+        + code_exec._HARNESS_TEMPLATE
+    )
+    monkeypatch.setattr(code_exec, "_HARNESS_TEMPLATE", injected)
+
+    res = code_exec.execute_python_tests(
+        "def spin():\n    while True:\n        pass\n",
+        "def check(fn):\n    fn()\n",
+        entry_point="spin",
+        timeout_s=0.3,
+    )
+    assert res["passed"] is False
+    assert res["status"] == "timeout"
+
+    sleeper_pid = int(pid_file.read_text(encoding="utf-8").strip())
+    deadline = time.monotonic() + 2.0
+    alive = True
+    while time.monotonic() < deadline:
+        try:
+            os.kill(sleeper_pid, 0)
+        except ProcessLookupError:
+            alive = False
+            break
+        time.sleep(0.05)
+    assert alive is False, f"grandchild sleeper pid {sleeper_pid} survived killpg"
+
+
+def test_code_exec_allows_short_completions_under_8_chars():
+    """P2-3: Valid and wrong completions < 8 chars reach ast.parse and unit-test execution."""
+    from fizbench.areas.code_exec import grade_code_exec
+
+    res_pass = grade_code_exec(
+        "def noop():\n    ",
+        "pass",
+        test_code="def check(fn):\n    assert fn() is None\n",
+        entry_point="noop",
+    )
+    assert res_pass["pass"] is True
+    assert res_pass["status"] == "passed"
+
+    res_expr = grade_code_exec(
+        "def inc(x):\n    return ",
+        "x + 1",
+        test_code="def check(fn):\n    assert fn(2) == 3\n",
+        entry_point="inc",
+    )
+    assert res_expr["pass"] is True
+    assert res_expr["status"] == "passed"
+
+    res_wrong = grade_code_exec(
+        "def two():\n    return ",
+        "1",
+        test_code="def check(fn):\n    assert fn() == 2\n",
+        entry_point="two",
+    )
+    assert res_wrong["pass"] is False
+    assert res_wrong["status"] == "wrong_answer"
+
+
+def test_code_exec_harness_survives_missing_resource_module(tmp_path):
+    """P2-7: Guarded `import resource` works when resource raises ImportError."""
+    import subprocess
+    import sys
+
+    from fizbench.areas.code_exec import _HARNESS_TEMPLATE
+
+    sentinel_name = ".sentinel_no_resource"
+    sentinel_token = "tok123"
+    harness_src = _HARNESS_TEMPLATE.format(
+        cpu_limit=2,
+        sentinel_name_repr=repr(sentinel_name),
+        sentinel_token_repr=repr(sentinel_token),
+        test_code_repr=repr("def check(fn):\n    assert fn(2) == 4\n"),
+        entry_point_repr=repr("sq"),
+    )
+    (tmp_path / "solution.py").write_text("def sq(x):\n    return x * x\n", encoding="utf-8")
+    (tmp_path / "_harness.py").write_text(harness_src, encoding="utf-8")
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            "import sys; sys.modules['resource'] = None; exec(open('_harness.py').read(), {'__file__': '_harness.py'})",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / sentinel_name).read_text(encoding="utf-8") == sentinel_token

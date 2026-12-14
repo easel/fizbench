@@ -47,7 +47,7 @@ FAMILY_TOKENS: dict[str, dict[str, str]] = {
 # model still emits a few reasoning tokens without flipping on noise alone.
 _VERIFY_SLACK = 0.05
 
-_OPENAI_MODEL_PREFIXES = ("o1", "o3", "o4", "gpt-5", "gpt-4", "openai/")
+_OPENAI_MODEL_PREFIXES = ("o1", "o3", "o4", "gpt-5", "gpt-6")
 _QWEN_STYLE_MARKERS = (
     "qwen",
     "deepseek",
@@ -75,12 +75,11 @@ def resolve_thinking_style(
     Explicit non-``auto`` values are validated and returned verbatim.
     When ``thinking_style == "auto"``, resolution checks:
       1. Explicit ``card["thinking_style"]`` or ``card["thinking_control"]["style"]``.
-      2. Explicit ``thinking_budget_tokens`` → ``"anthropic"``.
-      3. URL/model heuristics for Anthropic (``anthropic.com`` / ``claude``)
-         and OpenAI (``api.openai.com`` / ``o1``/``o3``/``o4``/``gpt-5``).
-      4. Local/open-weight servers (``server_honors_api_flags`` or model
+      2. URL/model heuristics for Anthropic (``anthropic.com`` / ``claude``)
+         and OpenAI reasoning models (``api.openai.com`` / ``o1``/``o3``/``o4``/``gpt-5``/``gpt-6``).
+      3. Local/open-weight servers (``server_honors_api_flags`` or model
          family markers like ``qwen`` / ``gemma`` / ``deepseek``) → ``"qwen"``.
-      5. Local loopback URLs → ``"qwen"``; remote gateways → ``"openai"``.
+      4. Local loopback URLs → ``"qwen"``; remote gateways → ``"openai"``.
     """
     style = (thinking_style or "auto").strip().lower()
     if style in {"openai", "anthropic", "qwen", "off"}:
@@ -96,9 +95,6 @@ def resolve_thinking_style(
             norm = card_style.strip().lower()
             if norm in {"openai", "anthropic", "qwen", "off"}:
                 return norm
-
-    if thinking_budget_tokens is not None:
-        return "anthropic"
 
     url_l = (url or "").lower()
     model_l = (model_id or "").lower()
@@ -255,10 +251,20 @@ def verify_thinking_control(
     if not rows:
         return True, 0
 
+    scored_rows = [
+        r
+        for r in rows
+        if isinstance(r, dict)
+        and r.get("status") != "skipped_ctx_limit"
+        and not (
+            isinstance(r.get("graded"), dict) and r["graded"].get("status") == "skipped_ctx_limit"
+        )
+    ]
+    if not scored_rows:
+        return True, 0
+
     contradicting = 0
-    for r in rows:
-        if not isinstance(r, dict):
-            continue
+    for r in scored_rows:
         tokens = r.get("reasoning_tokens")
         if tokens is None:
             tokens = r.get("thinking_tokens")
@@ -272,7 +278,7 @@ def verify_thinking_control(
             if not has_reasoning_tokens and not has_reasoning_text:
                 contradicting += 1
 
-    fraction = contradicting / len(rows)
+    fraction = contradicting / len(scored_rows)
     honored = fraction < _VERIFY_SLACK
     return honored, contradicting
 

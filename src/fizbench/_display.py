@@ -106,7 +106,10 @@ def format_row(idx: int, row: dict, graded: dict) -> str:
     """Format one graded result row as a single console line."""
     src = row.get("source") or "?"
     cid = row.get("case_id") or "?"
-    verdict = "PASS" if graded.get("pass") else "FAIL"
+    if graded.get("status") == "skipped_ctx_limit":
+        verdict = "SKIP"
+    else:
+        verdict = "PASS" if graded.get("pass") else "FAIL"
     given = graded.get("given") or "?"
     correct = graded.get("correct") or "?"
     wall = row.get("wall_seconds") or 0

@@ -737,3 +737,27 @@ def test_resolve_model_attaches_auth_header_when_provided():
         resolve_model("http://localhost:8080", auth_header="Bearer sk-or-test")
     auth = captured["headers"].get("Authorization") or captured["headers"].get("authorization")
     assert auth == "Bearer sk-or-test"
+
+
+def test_extract_token_details_preserves_explicit_zero_reasoning_tokens():
+    """P2-1: Explicit 0 in a higher-priority reasoning field is never overwritten by fallback."""
+    from fizbench.runner import extract_token_details
+
+    cached, reasoning = extract_token_details(
+        {
+            "completion_tokens_details": {"reasoning_tokens": 0},
+            "reasoning_tokens": 12,
+            "prompt_tokens_details": {"cached_tokens": 0},
+            "cached_tokens": 99,
+        }
+    )
+    assert cached == 0
+    assert reasoning == 0
+
+    _, reasoning_otd = extract_token_details(
+        {
+            "output_tokens_details": {"reasoning_tokens": 0},
+            "thinking_tokens": 9,
+        }
+    )
+    assert reasoning_otd == 0

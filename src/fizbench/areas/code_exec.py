@@ -13,6 +13,8 @@ import ast
 import math
 import os
 import re
+import secrets
+import signal
 import subprocess
 import sys
 import tempfile
@@ -62,7 +64,7 @@ def _assemble_program(
     """
     raw = completion or ""
     cleaned = _strip_markdown_fences(raw)
-    if len(cleaned.strip()) < 8:
+    if not cleaned.strip():
         return None, False
 
     def _try_parse(src: str) -> bool:
@@ -105,25 +107,48 @@ def _assemble_program(
 
 
 _HARNESS_TEMPLATE = """\
+import _socket
 import importlib.util
+import os
 import pathlib
-import resource
 import socket
+import subprocess
 import sys
 
-# Soft CPU cap (best-effort on POSIX) so tight infinite loops fail fast.
 try:
-    cpu_lim = {cpu_limit}
-    resource.setrlimit(resource.RLIMIT_CPU, (cpu_lim, cpu_lim))
-except Exception:
-    pass
+    import resource
+except ImportError:
+    resource = None
 
-# Block outbound/inbound network sockets inside the test sandbox.
-def _blocked_socket(*_a, **_kw):
-    raise RuntimeError("network access disabled in fizbench code-exec sandbox")
+# Soft CPU cap (best-effort on POSIX) so tight infinite loops fail fast.
+if resource is not None:
+    try:
+        cpu_lim = {cpu_limit}
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu_lim, cpu_lim))
+    except Exception:
+        pass
 
-socket.socket = _blocked_socket
-socket.create_connection = _blocked_socket
+# Block outbound/inbound network sockets and subprocess/process spawning before loading solution.
+def _blocked_network(*_a, **_kw):
+    raise PermissionError("network access disabled in fizbench code-exec sandbox")
+
+def _blocked_proc(*_a, **_kw):
+    raise PermissionError("process spawning disabled in fizbench code-exec sandbox")
+
+_socket.socket = _blocked_network
+socket.socket = _blocked_network
+socket.create_connection = _blocked_network
+
+for _sp_attr in ("Popen", "run", "call", "check_call", "check_output"):
+    setattr(subprocess, _sp_attr, _blocked_proc)
+
+for _os_attr in ("system", "popen", "fork", "forkpty", "posix_spawn", "posix_spawnp"):
+    if hasattr(os, _os_attr):
+        setattr(os, _os_attr, _blocked_proc)
+
+_open_fn = open
+_sentinel_file = pathlib.Path(__file__).with_name({sentinel_name_repr})
+_sentinel_token = {sentinel_token_repr}
 
 _sol_path = pathlib.Path(__file__).with_name("solution.py")
 _spec = importlib.util.spec_from_file_location("solution", _sol_path)
@@ -140,6 +165,9 @@ if "check" in ns and ENTRY_POINT:
     if ENTRY_POINT not in ns:
         raise NameError(f"entry_point {{ENTRY_POINT!r}} not defined in solution")
     ns["check"](ns[ENTRY_POINT])
+
+with _open_fn(_sentinel_file, "w", encoding="utf-8") as _sf:
+    _sf.write(_sentinel_token)
 """
 
 
@@ -152,8 +180,12 @@ def execute_python_tests(
 ) -> dict[str, Any]:
     """Execute ``program_source`` against ``test_code`` in an isolated subprocess."""
     cpu_limit = max(1, math.ceil(timeout_s) + 1)
+    sentinel_name = f".fizbench_sentinel_{secrets.token_hex(8)}"
+    sentinel_token = secrets.token_hex(32)
     harness_src = _HARNESS_TEMPLATE.format(
         cpu_limit=cpu_limit,
+        sentinel_name_repr=repr(sentinel_name),
+        sentinel_token_repr=repr(sentinel_token),
         test_code_repr=repr(test_code),
         entry_point_repr=repr(entry_point),
     )
@@ -168,18 +200,37 @@ def execute_python_tests(
     t0 = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="fizbench_code_exec_") as tmpdir:
         tmp = Path(tmpdir)
+        sentinel_path = tmp / sentinel_name
         (tmp / "solution.py").write_text(program_source, encoding="utf-8")
         (tmp / "_harness.py").write_text(harness_src, encoding="utf-8")
+        popen_kwargs: dict[str, Any] = {
+            "cwd": tmp,
+            "env": clean_env,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "text": True,
+        }
+        if os.name == "posix":
+            popen_kwargs["start_new_session"] = True
+        proc = subprocess.Popen(
+            [sys.executable, "-I", "_harness.py"],
+            **popen_kwargs,
+        )
         try:
-            proc = subprocess.run(
-                [sys.executable, "-I", "_harness.py"],
-                cwd=tmp,
-                env=clean_env,
-                capture_output=True,
-                text=True,
-                timeout=timeout_s,
-            )
+            stdout, stderr_out = proc.communicate(timeout=timeout_s)
         except subprocess.TimeoutExpired:
+            if os.name == "posix":
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                proc.kill()
+            try:
+                proc.communicate(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
             wall_ms = round((time.perf_counter() - t0) * 1000, 1)
             return {
                 "passed": False,
@@ -189,8 +240,18 @@ def execute_python_tests(
                 "wall_ms": wall_ms,
             }
 
+        sentinel_ok = False
+        try:
+            sentinel_ok = (
+                proc.returncode == 0
+                and sentinel_path.is_file()
+                and sentinel_path.read_text(encoding="utf-8") == sentinel_token
+            )
+        except OSError:
+            sentinel_ok = False
+
     wall_ms = round((time.perf_counter() - t0) * 1000, 1)
-    if proc.returncode == 0:
+    if proc.returncode == 0 and sentinel_ok:
         return {
             "passed": True,
             "status": "passed",
@@ -199,8 +260,15 @@ def execute_python_tests(
             "wall_ms": wall_ms,
         }
 
-    stderr = (proc.stderr or proc.stdout or "").strip()
-    last_line = stderr.splitlines()[-1] if stderr else f"exit code {proc.returncode}"
+    stderr = (stderr_out or stdout or "").strip()
+    if proc.returncode == 0 and not sentinel_ok:
+        last_line = (
+            stderr.splitlines()[-1]
+            if stderr
+            else "process exited early without completing tests (missing sentinel)"
+        )
+    else:
+        last_line = stderr.splitlines()[-1] if stderr else f"exit code {proc.returncode}"
     if "AssertionError" in stderr:
         status = "wrong_answer"
         given = "assertion_failed"

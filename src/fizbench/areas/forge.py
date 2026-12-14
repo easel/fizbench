@@ -19,12 +19,14 @@ telemetry.
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import sys
 import time as _time
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -310,6 +312,81 @@ def _forge_aggregate_timings(per_call: list[dict[str, Any] | None]) -> dict[str,
     }
 
 
+_USAGE_ATTRS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+    "cached_read_tokens",
+    "cached_tokens",
+    "prompt_cached_tokens",
+    "reasoning_tokens",
+    "thinking_tokens",
+    "timings",
+    "prompt_tokens_details",
+    "completion_tokens_details",
+    "input_tokens_details",
+    "output_tokens_details",
+)
+
+
+def _extract_anthropic_usage_dict(response: Any) -> dict[str, Any] | None:
+    """Extract a plain usage dict from an Anthropic response or mock object."""
+    model_dump = getattr(response, "model_dump", None)
+    if callable(model_dump):
+        try:
+            dumped = model_dump()
+            if isinstance(dumped, dict) and isinstance(dumped.get("usage"), dict):
+                return dumped["usage"]
+        except Exception:
+            pass
+    usage = getattr(response, "usage", None)
+    if isinstance(usage, dict):
+        return dict(usage)
+    if usage is None:
+        return None
+    usage_dump = getattr(usage, "model_dump", None)
+    if callable(usage_dump):
+        try:
+            dumped_u = usage_dump()
+            if isinstance(dumped_u, dict):
+                return dumped_u
+        except Exception:
+            pass
+    raw: dict[str, Any] = {}
+    if hasattr(usage, "__dict__"):
+        raw.update({k: v for k, v in vars(usage).items() if not k.startswith("_")})
+    for attr in _USAGE_ATTRS:
+        if attr not in raw and hasattr(usage, attr):
+            raw[attr] = getattr(usage, attr)
+    return raw or None
+
+
+def _aggregate_forge_telemetry(iterations: list[dict[str, Any]]) -> dict[str, Any]:
+    """Sum token telemetry and timings across a scenario's iterations."""
+    total_prompt = sum(int(it.get("prompt_tokens") or 0) for it in iterations)
+    total_comp = sum(int(it.get("completion_tokens") or 0) for it in iterations)
+    cached_vals = [
+        it["cached_read_tokens"]
+        for it in iterations
+        if isinstance(it.get("cached_read_tokens"), int)
+        and not isinstance(it.get("cached_read_tokens"), bool)
+    ]
+    reason_vals = [
+        it["reasoning_tokens"]
+        for it in iterations
+        if isinstance(it.get("reasoning_tokens"), int)
+        and not isinstance(it.get("reasoning_tokens"), bool)
+    ]
+    return {
+        "prompt_tokens": total_prompt or None,
+        "completion_tokens": total_comp or None,
+        "cached_read_tokens": sum(cached_vals) if cached_vals else None,
+        "reasoning_tokens": sum(reason_vals) if reason_vals else None,
+        "timings": _forge_aggregate_timings([it.get("timings") for it in iterations]),
+    }
+
+
 def _resolve_forge_transport(url: str, transport: str) -> str:
     """Resolve ``auto|openai|anthropic`` to ``openai`` or ``anthropic``."""
     t = (transport or "auto").strip().lower()
@@ -393,7 +470,10 @@ class _OpenAITransportError(RuntimeError):
 
 
 def _parse_openai_tool_calls(
-    msg: dict[str, Any], text_content: str
+    msg: dict[str, Any],
+    text_content: str,
+    *,
+    syn_counter: Iterator[int] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Extract tool calls from OpenAI ``message.tool_calls`` or plain-text fallback.
 
@@ -433,13 +513,14 @@ def _parse_openai_tool_calls(
     if text_content:
         syn = _parse_plain_text_tool_calls(text_content)
         if syn:
+            counter = syn_counter if syn_counter is not None else itertools.count(1)
             return [
                 {
-                    "id": f"syn_call_{idx + 1}",
+                    "id": f"syn_call_{next(counter)}",
                     "name": item["name"],
                     "arguments": item["input"],
                 }
-                for idx, item in enumerate(syn)
+                for item in syn
             ], False
 
     return [], False
@@ -482,6 +563,7 @@ def _run_stdlib_openai_forge(
         ]
         tools = sc["tools"]
         iterations: list[dict[str, Any]] = []
+        syn_counter = itertools.count(1)
         t0 = _time.perf_counter()
         err: str | None = None
         final_text = ""
@@ -548,7 +630,9 @@ def _run_stdlib_openai_forge(
 
             text_content = msg.get("content") or ""
             try:
-                calls, used_native = _parse_openai_tool_calls(msg, text_content)
+                calls, used_native = _parse_openai_tool_calls(
+                    msg, text_content, syn_counter=syn_counter
+                )
             except ValueError as exc:
                 record["output"] = text_content
                 record["error"] = f"ToolArgParseError: {exc}"
@@ -610,19 +694,7 @@ def _run_stdlib_openai_forge(
         if ok:
             n_pass += 1
 
-        total_prompt = sum(int(it.get("prompt_tokens") or 0) for it in iterations)
-        total_comp = sum(int(it.get("completion_tokens") or 0) for it in iterations)
-        cached_vals = [
-            it["cached_read_tokens"]
-            for it in iterations
-            if isinstance(it.get("cached_read_tokens"), int)
-        ]
-        reason_vals = [
-            it["reasoning_tokens"]
-            for it in iterations
-            if isinstance(it.get("reasoning_tokens"), int)
-        ]
-        agg_timings = _forge_aggregate_timings([it.get("timings") for it in iterations])
+        agg = _aggregate_forge_telemetry(iterations)
         rows.append(
             {
                 "case_id": sc["name"],
@@ -638,11 +710,7 @@ def _run_stdlib_openai_forge(
                 },
                 "wall_seconds": wall,
                 "iterations": iterations,
-                "prompt_tokens": total_prompt or None,
-                "completion_tokens": total_comp or None,
-                "cached_read_tokens": sum(cached_vals) if cached_vals else None,
-                "reasoning_tokens": sum(reason_vals) if reason_vals else None,
-                "timings": agg_timings,
+                **agg,
                 "error": err,
                 "http_status": iterations[-1].get("http_status") if iterations else None,
                 "finish_reason": iterations[-1].get("finish_reason") if iterations else None,
@@ -1031,10 +1099,12 @@ def run_forge_area(
             def __init__(self) -> None:
                 self.iteration_log: list[dict[str, Any]] = []
                 self.last_usage: dict[str, Any] = {}
+                self._syn_counter: Iterator[int] = itertools.count(1)
 
             def reset_log(self) -> None:
                 self.iteration_log.clear()
                 self.last_usage.clear()
+                self._syn_counter = itertools.count(1)
 
             async def get_context_length(self) -> int | None:
                 return None
@@ -1110,7 +1180,9 @@ def run_forge_area(
                 record["stop_reason"] = record["finish_reason"]
 
                 text_content = msg.get("content") or ""
-                calls, used_native = _parse_openai_tool_calls(msg, text_content)
+                calls, used_native = _parse_openai_tool_calls(
+                    msg, text_content, syn_counter=self._syn_counter
+                )
                 if calls:
                     cleaned = (
                         text_content
@@ -1166,19 +1238,7 @@ def run_forge_area(
             if graded_pass:
                 n_pass += 1
             iterations = list(client.iteration_log)
-            total_prompt = sum(int(it.get("prompt_tokens") or 0) for it in iterations)
-            total_comp = sum(int(it.get("completion_tokens") or 0) for it in iterations)
-            cached_vals = [
-                it["cached_read_tokens"]
-                for it in iterations
-                if isinstance(it.get("cached_read_tokens"), int)
-            ]
-            reason_vals = [
-                it["reasoning_tokens"]
-                for it in iterations
-                if isinstance(it.get("reasoning_tokens"), int)
-            ]
-            agg_timings = _forge_aggregate_timings([it.get("timings") for it in iterations])
+            agg = _aggregate_forge_telemetry(iterations)
             rows.append(
                 {
                     "case_id": sc.name,
@@ -1194,11 +1254,7 @@ def run_forge_area(
                     },
                     "wall_seconds": wall,
                     "iterations": iterations,
-                    "prompt_tokens": total_prompt or None,
-                    "completion_tokens": total_comp or None,
-                    "cached_read_tokens": sum(cached_vals) if cached_vals else None,
-                    "reasoning_tokens": sum(reason_vals) if reason_vals else None,
-                    "timings": agg_timings,
+                    **agg,
                     "error": err or (res and res.error_type),
                     "http_status": iterations[-1].get("http_status") if iterations else None,
                     "finish_reason": iterations[-1].get("finish_reason") if iterations else None,
@@ -1291,6 +1347,8 @@ def run_forge_area(
                 "stop_reason": None,
                 "prompt_tokens": None,
                 "completion_tokens": None,
+                "cached_read_tokens": None,
+                "reasoning_tokens": None,
                 "tool_calls": [],
                 "prompt": prompt_blob,
                 "output": "",
@@ -1310,19 +1368,25 @@ def run_forge_area(
 
             record["wall_s"] = round(_time.perf_counter() - t0, 4)
             record["http_status"] = 200
-            try:
-                record["prompt_tokens"] = int(response.usage.input_tokens)
-                record["completion_tokens"] = int(response.usage.output_tokens)
-            except (AttributeError, TypeError, ValueError):
-                pass
+            usage_obj = getattr(response, "usage", None)
+            if isinstance(usage_obj, dict):
+                in_tok = usage_obj.get("input_tokens")
+                out_tok = usage_obj.get("output_tokens")
+            else:
+                in_tok = getattr(usage_obj, "input_tokens", None)
+                out_tok = getattr(usage_obj, "output_tokens", None)
+            if isinstance(in_tok, int) and not isinstance(in_tok, bool):
+                record["prompt_tokens"] = in_tok
+            if isinstance(out_tok, int) and not isinstance(out_tok, bool):
+                record["completion_tokens"] = out_tok
             stop_reason = getattr(response, "stop_reason", None)
             record["stop_reason"] = stop_reason
             record["finish_reason"] = _forge_anthropic_finish_reason(stop_reason)
-            try:
-                dumped = response.model_dump()
-                raw_usage = dumped.get("usage") if isinstance(dumped, dict) else None
-            except Exception:
-                raw_usage = None
+            raw_usage = _extract_anthropic_usage_dict(response)
+            timings = _extract_timings(raw_usage) or _forge_extract_timings(raw_usage)
+            cached_tok, reason_tok = extract_token_details(raw_usage, timings)
+            record["cached_read_tokens"] = cached_tok
+            record["reasoning_tokens"] = reason_tok
             record["raw_usage"] = raw_usage
             record["timings"] = _forge_extract_timings(raw_usage)
 
@@ -1453,9 +1517,7 @@ def run_forge_area(
         if graded_pass:
             n_pass += 1
         iterations = list(client.iteration_log)
-        total_prompt = sum(int(it.get("prompt_tokens") or 0) for it in iterations)
-        total_comp = sum(int(it.get("completion_tokens") or 0) for it in iterations)
-        agg_timings = _forge_aggregate_timings([it.get("timings") for it in iterations])
+        agg = _aggregate_forge_telemetry(iterations)
         rows.append(
             {
                 "case_id": sc.name,
@@ -1470,9 +1532,7 @@ def run_forge_area(
                 },
                 "wall_seconds": wall,
                 "iterations": iterations,
-                "prompt_tokens": total_prompt or None,
-                "completion_tokens": total_comp or None,
-                "timings": agg_timings,
+                **agg,
                 "error": err or (res and res.error_type),
                 # Surface the actual final-iteration status/finish, not a
                 # pass/fail-derived synthesis — a 200 response that fails

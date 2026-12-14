@@ -254,3 +254,72 @@ def _preflight(
     if not isinstance(props_model_card, dict):
         props_model_card = None
     return True, lines, server_honors, props_model_card
+
+
+def _as_positive_int(val: Any) -> int | None:
+    """Return ``val`` if it is a positive integer (excluding bool)."""
+    if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+        return val
+    return None
+
+
+def fetch_props(url: str, *, auth_header: str = "", timeout_s: float = 5.0) -> dict[str, Any]:
+    """Fetch ``<url>/props`` as a dict, returning ``{}`` if absent or unreachable."""
+    req = urllib.request.Request(url.rstrip("/") + "/props", headers={"Accept": "application/json"})
+    if auth_header:
+        req.add_header("Authorization", auth_header)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            data = json.loads(resp.read())
+    except (urllib.error.URLError, OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def extract_max_ctx_from_props(props: dict[str, Any] | None) -> tuple[int | None, str | None]:
+    """Discover context limit from a ``/props`` payload.
+
+    Checks ``n_ctx``, ``max_model_len``, ``max_ctx``,
+    ``default_generation_settings.n_ctx``, ``runtime.max_ctx``, and
+    ``model.{n_ctx,max_model_len}``.
+    """
+    if not isinstance(props, dict):
+        return None, None
+    dgs = props.get("default_generation_settings")
+    dgs = dgs if isinstance(dgs, dict) else {}
+    runtime = props.get("runtime")
+    runtime = runtime if isinstance(runtime, dict) else {}
+    model = props.get("model")
+    model = model if isinstance(model, dict) else {}
+    candidates = (
+        ("props.n_ctx", props.get("n_ctx")),
+        ("props.max_model_len", props.get("max_model_len")),
+        ("props.max_ctx", props.get("max_ctx")),
+        ("props.default_generation_settings.n_ctx", dgs.get("n_ctx")),
+        ("props.runtime.max_ctx", runtime.get("max_ctx")),
+        ("props.model.n_ctx", model.get("n_ctx")),
+        ("props.model.max_model_len", model.get("max_model_len")),
+    )
+    for source, raw in candidates:
+        val = _as_positive_int(raw)
+        if val is not None:
+            return val, source
+    return None, None
+
+
+def resolve_endpoint_max_ctx(
+    *,
+    cli_max_ctx: int | None = None,
+    props: dict[str, Any] | None = None,
+    url: str = "",
+    auth_header: str = "",
+    timeout_s: float = 5.0,
+) -> tuple[int | None, str | None]:
+    """Resolve effective endpoint context limit from CLI override or ``/props``."""
+    cli_val = _as_positive_int(cli_max_ctx)
+    if cli_val is not None:
+        return cli_val, "cli"
+    effective_props = props
+    if effective_props is None and url:
+        effective_props = fetch_props(url, auth_header=auth_header, timeout_s=timeout_s)
+    return extract_max_ctx_from_props(effective_props)

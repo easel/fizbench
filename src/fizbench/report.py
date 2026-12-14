@@ -57,7 +57,8 @@ def _row_stats(canon: CanonicalResult) -> dict[str, Any]:
     all_rows = canon.rows
     # client_abort (Tier-2 budgeted) rows are a SEPARATE mode — keep them out
     # of the single-pass pool entirely and surface them under `budgeted`.
-    rows = [r for r in all_rows if not _row_is_client_abort(r)]
+    # skipped_ctx_limit rows are non-scoring and also excluded from denominator.
+    rows = [r for r in all_rows if not _row_is_client_abort(r) and not _row_is_skipped_ctx_limit(r)]
     budgeted = budgeted_mode_stats(all_rows)
     if not rows:
         return {
@@ -121,6 +122,12 @@ def _row_is_client_abort(r: Any) -> bool:
     """
     ct = getattr(r, "client_thinking", None)
     return ct is not None and getattr(ct, "mode", "off") == "client_abort"
+
+
+def _row_is_skipped_ctx_limit(r: Any) -> bool:
+    """True iff a CanonicalRow was skipped due to endpoint context limit."""
+    graded = getattr(r, "graded", None)
+    return isinstance(graded, dict) and graded.get("status") == "skipped_ctx_limit"
 
 
 def budgeted_mode_stats(rows: list[Any]) -> dict[str, Any]:

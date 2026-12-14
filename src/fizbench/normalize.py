@@ -298,6 +298,10 @@ def _has_real_semantic_judge(raw: dict[str, Any]) -> bool:
     return isinstance(judges, dict) and bool(judges)
 
 
+def _is_skipped_ctx_row(row: CanonicalRow) -> bool:
+    return isinstance(row.graded, dict) and row.graded.get("status") == "skipped_ctx_limit"
+
+
 def normalize_result(raw: dict[str, Any], *, source_path: Path | None = None) -> CanonicalResult:
     """Load a fizbench result dict into the canonical schema.
 
@@ -322,7 +326,8 @@ def normalize_result(raw: dict[str, Any], *, source_path: Path | None = None) ->
     else:
         rows = [_normalize_current_row(r) for r in rows_raw]
 
-    n = len(rows)
+    scored_rows = [r for r in rows if not _is_skipped_ctx_row(r)]
+    n = len(scored_rows)
 
     # Recompute the rate fields straight from the rows so we don't trust
     # the writer's possibly-wrong-unit aggregates. (Legacy results often
@@ -330,11 +335,11 @@ def normalize_result(raw: dict[str, Any], *, source_path: Path | None = None) ->
     # pass_rate — we still recompute from rows for consistency.)
     strict_passes = sum(
         1
-        for r in rows
+        for r in scored_rows
         if r.graded.get("strict_pass") or r.graded.get("pass")  # current shape uses just "pass"
     )
-    format_passes = sum(1 for r in rows if r.graded.get("format_pass"))
-    hints = sum(1 for r in rows if r.graded.get("semantic_hint"))
+    format_passes = sum(1 for r in scored_rows if r.graded.get("format_pass"))
+    hints = sum(1 for r in scored_rows if r.graded.get("semantic_hint"))
 
     strict_rate = strict_passes / n if n else 0.0
     format_rate = format_passes / n if n else 0.0
@@ -372,7 +377,7 @@ def normalize_result(raw: dict[str, Any], *, source_path: Path | None = None) ->
                 "reasoning_tokens": r.reasoning_tokens,
                 "reasoning_content": r.reasoning_content,
             }
-            for r in rows
+            for r in scored_rows
         ]
         honored, contradicting = verify_thinking_control(verify_rows, requested)
 
@@ -382,6 +387,9 @@ def normalize_result(raw: dict[str, Any], *, source_path: Path | None = None) ->
     metrics: dict[str, Any] = dict(raw.get("metrics") or {})
     metrics["pass_rate_unit"] = rate_unit
     metrics["declared_strict_pass_rate"] = declared_rate
+    skipped_ctx_count = len(rows) - len(scored_rows)
+    if skipped_ctx_count:
+        metrics["skipped_ctx_limit"] = skipped_ctx_count
     if not _has_real_semantic_judge(raw):
         # The top-level semantic_pass_rate / semantic_passed were always
         # 0.0 in shipped legacy files (no judge plumbed). Drop them so

@@ -150,8 +150,13 @@ def regrade_result(canon: CanonicalResult) -> CanonicalResult:
     format_passes = 0
     hints = 0
     missing_cases = 0
+    skipped_cases = 0
 
     for row in canon.rows:
+        if isinstance(row.graded, dict) and row.graded.get("status") == "skipped_ctx_limit":
+            skipped_cases += 1
+            new_rows.append(row)
+            continue
         case = cases_by_id.get(row.case_id)
         if case is None:
             # No matching case in the fixture — leave the row's old grade
@@ -184,7 +189,7 @@ def regrade_result(canon: CanonicalResult) -> CanonicalResult:
         if new_row.graded.get("semantic_hint"):
             hints += 1
 
-    graded_n = len(new_rows) - missing_cases
+    graded_n = len(new_rows) - missing_cases - skipped_cases
     strict_rate = strict_passes / graded_n if graded_n else 0.0
     format_rate = format_passes / graded_n if graded_n else 0.0
     hint_rate = hints / graded_n if graded_n else 0.0
@@ -207,7 +212,7 @@ def regrade_result(canon: CanonicalResult) -> CanonicalResult:
         serving_url=canon.serving_url,
         mode=canon.mode,
         seed=canon.seed,
-        n=len(new_rows),
+        n=len(new_rows) - skipped_cases,
         started_at=canon.started_at,
         thinking_control_requested=canon.thinking_control_requested,
         thinking_control_honored=canon.thinking_control_honored,

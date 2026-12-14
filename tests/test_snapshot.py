@@ -471,3 +471,62 @@ def test_snapshot_writes_host_block_unknown_when_no_props(
     host_json = json.loads((snap_dir / "host.json").read_text())
     # source is the client-side probe even when /props is missing.
     assert host_json["source"] == "client-fallback"
+
+
+def test_snapshot_longctx_skips_above_props_max_ctx(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host_info_file: Path
+) -> None:
+    """P1-3: snapshot threads /props max_ctx (and --max-ctx) into longctx skipped_ctx_limit."""
+    from fizbench.areas import longctx
+
+    monkeypatch.setattr(snapshot, "_fetch_props", lambda url, timeout_s=10.0: {"n_ctx": 32768})
+    monkeypatch.setattr(
+        snapshot, "list_models", lambda url, auth_header="": ("mock-model", ["mock-model"])
+    )
+    monkeypatch.setattr(snapshot, "resolve_level", lambda level: [("longctx", None)])
+
+    import fizbench._orchestrate as orch
+
+    cases_by_id = {c["id"]: c for c in longctx.load_longctx_cases(tier="quick")}
+
+    def fake_run_case(**kwargs: Any) -> dict[str, Any]:
+        cid = kwargs["case"]["id"]
+        return {
+            "case_id": cid,
+            "source": kwargs["case"]["source"],
+            "kind": kwargs["case"]["kind"],
+            "content": json.dumps(cases_by_id[cid]["expected_facts"]),
+            "wall_seconds": 0.2,
+            "prompt_tokens": 100,
+            "completion_tokens": 20,
+            "timings": {},
+        }
+
+    monkeypatch.setattr(orch, "run_case", fake_run_case)
+
+    out_root = tmp_path / "snaps"
+    rc = snapshot.main(
+        [
+            "--level",
+            "level2",
+            "--longctx-tier",
+            "quick",
+            "--url",
+            "http://127.0.0.1:8080",
+            "--out-dir",
+            str(out_root),
+            "--name",
+            "snap-ctx-limit",
+            "--host-info",
+            str(host_info_file),
+        ]
+    )
+    assert rc == 0
+    lctx = json.loads((out_root / "snap-ctx-limit" / "longctx.json").read_text())
+    assert lctx["n"] == 2
+    assert lctx["n_total"] == 4
+    assert lctx["skipped_ctx_limit"] == 2
+    assert lctx["pass"] == 2
+    assert lctx["pass_rate"] == 100.0
+    assert lctx["max_ctx"] == 32768
+    assert lctx["max_ctx_source"] == "props.n_ctx"

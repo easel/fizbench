@@ -82,15 +82,6 @@ def build_needle_case(
     source: str | None = None,
 ) -> dict[str, Any]:
     """Build one deterministic multi-depth needle/fact longctx case."""
-    target_chars = max(512, target_tokens * CHARS_PER_TOKEN)
-    # Pre-build a 4-line unit (~560 chars) so assembly is O(N) and sub-millisecond.
-    unit_chunks = [
-        f"[log-{idx % 4}] {_CORPUS_BLOCKS[idx % len(_CORPUS_BLOCKS)]}" for idx in range(4)
-    ]
-    unit = "".join(unit_chunks)
-    repeats = max(1, (target_chars // len(unit)) + 1)
-    haystack = (unit * repeats)[:target_chars]
-
     # Insert needles in descending depth order so earlier offsets don't shift.
     sorted_facts = sorted(facts, key=lambda item: item[3], reverse=True)
     expected: dict[str, str] = {}
@@ -99,28 +90,49 @@ def build_needle_case(
         expected[key] = value
         depths_map[key] = depth
 
-    buf = haystack
-    for key, value, service, depth in sorted_facts:
-        pos = int(len(haystack) * max(0.02, min(0.98, depth)))
-        # Snap to nearest newline so the needle sits cleanly on its own line.
-        nl = buf.find("\n", pos)
-        insert_at = nl + 1 if nl != -1 else pos
-        needle_line = (
-            f"[verified-fact] service={service} {key}={value} depth_pct={int(round(depth * 100))}\n"
+    needle_entries = [
+        (
+            depth,
+            f"[verified-fact] service={service} {key}={value} depth_pct={int(round(depth * 100))}\n",
         )
-        buf = buf[:insert_at] + needle_line + buf[insert_at:]
+        for key, value, service, depth in sorted_facts
+    ]
 
-    keys_list = [f'"{k}"' for k in expected]
-    schema_hint = "{" + ", ".join(f'{k}: "..."' for k in keys_list) + "}"
-    prompt = (
+    header = (
         "Read the full repository telemetry log below carefully and extract the exact "
         "values recorded on `[verified-fact]` lines for the requested keys. Ignore decoy "
         "entries.\n\n"
-        f"{buf}\n\n"
+    )
+    keys_list = [f'"{k}"' for k in expected]
+    schema_hint = "{" + ", ".join(f'{k}: "..."' for k in keys_list) + "}"
+    footer = (
+        "\n\n"
         "Final instruction: Respond ONLY with a valid JSON object mapping these exact keys "
         f"({', '.join(expected.keys())}) to their exact values from `[verified-fact]` lines:\n"
         f"{schema_hint}"
     )
+
+    overhead_chars = len(header) + len(footer) + sum(len(line) for _, line in needle_entries)
+    target_chars = max(512, target_tokens * CHARS_PER_TOKEN)
+    haystack_budget = max(256, target_chars - overhead_chars)
+
+    # Pre-build a 4-line unit (~560 chars) so assembly is O(N) and sub-millisecond.
+    unit_chunks = [
+        f"[log-{idx % 4}] {_CORPUS_BLOCKS[idx % len(_CORPUS_BLOCKS)]}" for idx in range(4)
+    ]
+    unit = "".join(unit_chunks)
+    repeats = max(1, (haystack_budget // len(unit)) + 1)
+    haystack = (unit * repeats)[:haystack_budget]
+
+    buf = haystack
+    for depth, needle_line in needle_entries:
+        pos = int(len(haystack) * max(0.02, min(0.98, depth)))
+        # Snap to nearest newline so the needle sits cleanly on its own line.
+        nl = buf.find("\n", pos)
+        insert_at = nl + 1 if nl != -1 else pos
+        buf = buf[:insert_at] + needle_line + buf[insert_at:]
+
+    prompt = f"{header}{buf}{footer}"
 
     label = f"{target_tokens // 1024}k" if target_tokens >= 1024 else str(target_tokens)
     return {
@@ -136,6 +148,7 @@ def build_needle_case(
         "domain": "longctx",
         "title": f"longctx needle/fact {label} ({len(expected)} facts)",
         "target_tokens": target_tokens,
+        "prompt_chars": len(prompt),
     }
 
 
@@ -243,18 +256,16 @@ def grade_longctx(
     if expected_facts:
         text = completion or ""
         extracted, used_json = _extract_mapping(text)
-        extracted_ci = {k.strip().lower(): v.strip() for k, v in extracted.items()}
+        extracted_norm = {k.strip(): v.strip() for k, v in extracted.items()}
 
         total = len(expected_facts)
         matched = 0
         keys_present = 0
         for key, expected_val in expected_facts.items():
-            actual = extracted.get(key)
-            if actual is None:
-                actual = extracted_ci.get(key.strip().lower())
+            actual = extracted_norm.get(key)
             if actual is not None:
                 keys_present += 1
-                if actual.strip().upper() == str(expected_val).strip().upper():
+                if actual == str(expected_val).strip():
                     matched += 1
 
         all_matched = total > 0 and matched == total
@@ -328,4 +339,68 @@ def grade_longctx_case(case: dict[str, Any], row: dict[str, Any]) -> dict[str, A
         "format_pass": g["format_pass"],
         "strict_pass": g["strict_pass"],
         "semantic_hint": g["semantic_hint"],
+    }
+
+
+def is_skipped_ctx_limit_row(row: dict[str, Any]) -> bool:
+    """Return True if ``row`` was skipped due to endpoint context limit."""
+    if row.get("status") == "skipped_ctx_limit":
+        return True
+    graded = row.get("graded")
+    return isinstance(graded, dict) and graded.get("status") == "skipped_ctx_limit"
+
+
+def build_skipped_ctx_limit_row(
+    case: dict[str, Any],
+    *,
+    effective_max_ctx: int,
+    max_ctx_source: str,
+) -> dict[str, Any]:
+    """Build a non-scoring row for a longctx case exceeding ``effective_max_ctx``."""
+    target_tokens = case.get("target_tokens")
+    reason = f"target_tokens={target_tokens} exceeds max_ctx={effective_max_ctx} ({max_ctx_source})"
+    graded = {
+        "pass": False,
+        "strict_pass": False,
+        "format_pass": False,
+        "semantic_hint": False,
+        "status": "skipped_ctx_limit",
+        "given": "skipped_ctx_limit",
+        "correct": f"<=max_ctx({effective_max_ctx})",
+        "skipped": True,
+        "skip_reason": reason,
+        "max_ctx": effective_max_ctx,
+        "max_ctx_source": max_ctx_source,
+        "target_tokens": target_tokens,
+    }
+    return {
+        "case_id": case["id"],
+        "source": case.get("source", ""),
+        "kind": case.get("kind", ""),
+        "status": "skipped_ctx_limit",
+        "skipped": True,
+        "skip_reason": reason,
+        "max_ctx": effective_max_ctx,
+        "max_ctx_source": max_ctx_source,
+        "target_tokens": target_tokens,
+        "prompt_chars": case.get("prompt_chars"),
+        "pass": False,
+        "wall_seconds": 0.0,
+        "ttft_seconds": None,
+        "prefill_ms": None,
+        "decode_ms": None,
+        "decode_tokens_per_sec": None,
+        "timing_source": None,
+        "streaming": False,
+        "http_status": None,
+        "prompt_tokens": None,
+        "completion_tokens": None,
+        "cached_read_tokens": None,
+        "reasoning_tokens": None,
+        "content": "",
+        "reasoning_content": None,
+        "finish_reason": None,
+        "timings": None,
+        "error": None,
+        "graded": graded,
     }

@@ -306,3 +306,135 @@ def test_phase1b_cli_areas_code_exec_longctx_quick_and_forge_openai(mock_openai_
     assert forge_data["transport"] == "openai"
     assert forge_data["n_scenarios"] == 1
     assert len(forge_data["rows"]) == 1
+
+
+def test_longctx_skipped_ctx_limit_cli_and_props_e2e(mock_openai_server, tmp_path):
+    """P1-3 E2E: cases exceeding --max-ctx or /props n_ctx emit skipped_ctx_limit & exclude from pass_rate."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from fizbench.areas.longctx import load_longctx_cases
+
+    cases_by_id = {c["id"]: c for c in load_longctx_cases(tier="quick")}
+    expected_32k_multi = json.dumps(cases_by_id["needle-32k-multi"]["expected_facts"])
+    expected_32k_d50 = json.dumps(cases_by_id["needle-32k-d50"]["expected_facts"])
+
+    # 1. Single-area CLI with explicit --max-ctx 32768
+    url, captured, set_response = mock_openai_server
+
+    def answer_32k(body: dict) -> dict:
+        prompt_text = body["messages"][-1]["content"]
+        content = expected_32k_multi if "rotation_code=" in prompt_text else expected_32k_d50
+        return {
+            "id": "chatcmpl-lctx",
+            "object": "chat.completion",
+            "model": body.get("model") or "mock-model",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": content},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+        }
+
+    set_response(answer_32k)
+    out_cli = tmp_path / "longctx_cli_max_ctx.json"
+    res = _run_cli_passthrough(
+        "--areas",
+        "longctx",
+        "--longctx-tier",
+        "quick",
+        "--max-ctx",
+        "32768",
+        "--base-url",
+        url,
+        "--model",
+        "mock-model",
+        "--json-out",
+        str(out_cli),
+    )
+    assert res.returncode == 0, res.stderr
+    data = json.loads(out_cli.read_text())
+    assert data["n"] == 2
+    assert data["n_total"] == 4
+    assert data["skipped_ctx_limit"] == 2
+    assert data["pass"] == 2
+    assert data["pass_rate"] == 100.0
+    assert data["max_ctx"] == 32768
+    assert data["max_ctx_source"] == "cli"
+    posts = [c for c in captured if c["path"] == "/v1/chat/completions"]
+    assert len(posts) == 2  # 64k cases were never sent to the server
+    skipped_rows = [r for r in data["rows"] if r.get("status") == "skipped_ctx_limit"]
+    assert len(skipped_rows) == 2
+    assert all(r["max_ctx_source"] == "cli" and r["target_tokens"] == 65536 for r in skipped_rows)
+
+    # 2. Sweep + /props n_ctx discovery (without --max-ctx)
+    sweep_posts: list[dict] = []
+
+    class PropsHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args) -> None:
+            return
+
+        def _json(self, payload: dict, status: int = 200) -> None:
+            raw = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path == "/v1/models":
+                self._json({"object": "list", "data": [{"id": "mock-model"}]})
+                return
+            if self.path == "/props":
+                self._json({"n_ctx": 32768})
+                return
+            self._json({"error": "not found"}, status=404)
+
+        def do_POST(self) -> None:  # noqa: N802
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n) if n else b"{}")
+            sweep_posts.append(body)
+            self._json(answer_32k(body))
+
+    srv = HTTPServer(("127.0.0.1", 0), PropsHandler)
+    thr = threading.Thread(target=srv.serve_forever, daemon=True)
+    thr.start()
+    try:
+        props_url = f"http://127.0.0.1:{srv.server_port}"
+        out_dir = tmp_path / "snapshots"
+        res_sweep = _run_cli_passthrough(
+            "--areas",
+            "smoke,longctx",
+            "--longctx-tier",
+            "quick",
+            "--name",
+            "props-ctx-gate",
+            "--base-url",
+            props_url,
+            "--model",
+            "mock-model",
+            "--out-dir",
+            str(out_dir),
+        )
+        assert res_sweep.returncode == 0, res_sweep.stderr
+        lctx_sweep = json.loads((out_dir / "props-ctx-gate" / "longctx.json").read_text())
+        assert lctx_sweep["n"] == 2
+        assert lctx_sweep["n_total"] == 4
+        assert lctx_sweep["skipped_ctx_limit"] == 2
+        assert lctx_sweep["pass"] == 2
+        assert lctx_sweep["pass_rate"] == 100.0
+        assert lctx_sweep["max_ctx"] == 32768
+        assert lctx_sweep["max_ctx_source"] == "props.n_ctx"
+        skipped_sweep = [r for r in lctx_sweep["rows"] if r.get("status") == "skipped_ctx_limit"]
+        assert len(skipped_sweep) == 2
+        assert all(r["max_ctx_source"] == "props.n_ctx" for r in skipped_sweep)
+        # smoke (3 cases) + 2 longctx 32k cases = 5 POSTs total
+        assert len(sweep_posts) == 5
+    finally:
+        srv.shutdown()
+        thr.join(timeout=2)
+        srv.server_close()

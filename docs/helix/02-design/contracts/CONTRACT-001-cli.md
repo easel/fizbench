@@ -239,7 +239,9 @@ lucebench snapshot --level level1 --base-url http://127.0.0.1:8000 --name post-p
 
 ## Non-Normative Notes
 
-- Implementation lives in `src/lucebench/cli.py`, `snapshot.py`, `levels.py`.
+- Implementation lives in `src/fizbench/cli.py`, `snapshot.py`, `levels.py`
+  (`lucebench` console scripts and `lucebench` package shim remain back-compat
+  aliases).
 - Help text for `--areas all` may lag the full area list; membership
   table above is authoritative for this Contract.
 - PyPI install path is an ops concern (runbook), not CLI shape.

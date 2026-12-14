@@ -21,6 +21,7 @@ from fizbench._display import format_row
 from fizbench._preflight import (
     _preflight,
     list_models,
+    resolve_endpoint_max_ctx,
     resolve_model,  # noqa: F401  re-exported for back-compat (tests import from cli)
 )
 from fizbench._thinking import verify_thinking_control
@@ -561,6 +562,13 @@ def main() -> int:
         "(32k, 64k, 128k, 256k; default).",
     )
     ap.add_argument(
+        "--max-ctx",
+        type=int,
+        default=None,
+        help="Explicit endpoint context limit (tokens). Overrides /props n_ctx / "
+        "max_model_len when gating longctx tiers.",
+    )
+    ap.add_argument(
         "--forge-transport",
         choices=["auto", "openai", "anthropic"],
         default="auto",
@@ -610,6 +618,8 @@ def main() -> int:
 
     if args.parallel < 1:
         ap.error("--parallel must be >= 1")
+    if args.max_ctx is not None and args.max_ctx <= 0:
+        ap.error("--max-ctx must be > 0")
 
     # ── --list-models: machine-readable id dump + exit. Skips area
     # validation, the version banner, and preflight so the output is
@@ -781,6 +791,20 @@ def main() -> int:
         f"{sampling if sampling else '(server defaults)'}",
         flush=True,
     )
+
+    if args.max_ctx is not None:
+        effective_max_ctx: int | None = args.max_ctx
+        max_ctx_source: str | None = "cli"
+    elif "longctx" in args.areas_list:
+        effective_max_ctx, max_ctx_source = resolve_endpoint_max_ctx(
+            url=args.url,
+            auth_header=auth_for_probe,
+            timeout_s=5.0,
+        )
+    else:
+        effective_max_ctx, max_ctx_source = None, None
+    args.effective_max_ctx = effective_max_ctx
+    args.max_ctx_source = max_ctx_source
 
     # ── Multi-area dispatch: anything > 1 area in args.areas_list runs
     # through the sweep path, which writes per-area JSON + a combined
@@ -957,6 +981,20 @@ def main() -> int:
 
     def _do(idx_case):
         idx, case = idx_case
+        if (
+            args.area == "longctx"
+            and effective_max_ctx is not None
+            and isinstance(case.get("target_tokens"), int)
+            and case["target_tokens"] > effective_max_ctx
+        ):
+            row = longctx.build_skipped_ctx_limit_row(
+                case,
+                effective_max_ctx=effective_max_ctx,
+                max_ctx_source=max_ctx_source or "unknown",
+            )
+            graded = row["graded"]
+            row["_idx"] = idx
+            return row, graded
         row = run_case(
             url=args.url,
             case=case,
@@ -1012,12 +1050,16 @@ def main() -> int:
     for r in rows:
         r.pop("_idx", None)
 
-    pass_n = sum(1 for r in rows if r["pass"])
-    rate = 100 * pass_n / len(rows) if rows else 0
-    walls = [r.get("wall_seconds") or 0 for r in rows]
+    scored_rows = [r for r in rows if not longctx.is_skipped_ctx_limit_row(r)]
+    skipped_n = len(rows) - len(scored_rows)
+    pass_n = sum(1 for r in scored_rows if r["pass"])
+    rate = 100 * pass_n / len(scored_rows) if scored_rows else 0.0
+    walls = [r.get("wall_seconds") or 0 for r in scored_rows]
+    wall_median = statistics.median(walls) if walls else 0.0
+    skip_suffix = f" skipped_ctx_limit={skipped_n}" if skipped_n else ""
     print(
-        f"\n[fizbench] pass_rate={rate:.2f}% ({pass_n}/{len(rows)}) "
-        f"wall_total={sum(walls):.0f}s wall_median={statistics.median(walls):.1f}s",
+        f"\n[fizbench] pass_rate={rate:.2f}% ({pass_n}/{len(scored_rows)}){skip_suffix} "
+        f"wall_total={sum(walls):.0f}s wall_median={wall_median:.1f}s",
         flush=True,
     )
 
@@ -1029,13 +1071,13 @@ def main() -> int:
     # running `--no-think` against OpenRouter sees the failure at the
     # bottom of the bench output, not buried inside the result file.
     requested_mode = "think" if think else "nothink"
-    honored, contradicting = verify_thinking_control(rows, requested_mode)
-    injection_summary = _summarize_injection(rows)
+    honored, contradicting = verify_thinking_control(scored_rows, requested_mode)
+    injection_summary = _summarize_injection(scored_rows)
     if not honored:
         host = args.url.split("://", 1)[1].split("/", 1)[0] if "://" in args.url else args.url
         print(
             f"[fizbench] WARNING: thinking control not honored at {host} — "
-            f"{contradicting}/{len(rows)} rows in {requested_mode} mode have "
+            f"{contradicting}/{len(scored_rows)} rows in {requested_mode} mode have "
             f"non-empty reasoning. Consider --prompt-thinking-control=on or "
             f"pick a model card with an explicit thinking_control block.",
             file=sys.stderr,
@@ -1047,46 +1089,51 @@ def main() -> int:
         # echo (it's the same on every row; the top-level summary is what
         # consumers read) from JSON-out by default to keep file size sane.
         terse = _terse_rows(rows)
-        ttfts = [r["ttft_seconds"] for r in rows if isinstance(r.get("ttft_seconds"), int | float)]
+        ttfts = [
+            r["ttft_seconds"] for r in scored_rows if isinstance(r.get("ttft_seconds"), int | float)
+        ]
         cached_vals = [
-            r["cached_read_tokens"] for r in rows if isinstance(r.get("cached_read_tokens"), int)
+            r["cached_read_tokens"]
+            for r in scored_rows
+            if isinstance(r.get("cached_read_tokens"), int)
         ]
         reasoning_vals = [
-            r["reasoning_tokens"] for r in rows if isinstance(r.get("reasoning_tokens"), int)
+            r["reasoning_tokens"] for r in scored_rows if isinstance(r.get("reasoning_tokens"), int)
         ]
+        payload: dict[str, Any] = {
+            "fizbench_version": __version__,
+            "area": args.area,
+            "url": args.url,
+            "model": args.model,
+            "think": think,
+            "stream": effective_stream,
+            "thinking_style": thinking_style,
+            "max_tokens": max_tokens,
+            "n": len(scored_rows),
+            "n_total": len(rows),
+            "skipped_ctx_limit": skipped_n,
+            "pass": pass_n,
+            "pass_rate": rate,
+            "ttft_median": statistics.median(ttfts) if ttfts else None,
+            "cached_read_tokens_total": sum(cached_vals) if cached_vals else None,
+            "reasoning_tokens_total": sum(reasoning_vals) if reasoning_vals else None,
+            "thinking_control_requested": requested_mode,
+            "thinking_control_honored": honored,
+            "contradicting_rows": contradicting,
+            "thinking_control_injection": injection_summary,
+            "rows": terse,
+        }
+        if args.area == "longctx" or effective_max_ctx is not None or skipped_n:
+            payload["max_ctx"] = effective_max_ctx
+            payload["max_ctx_source"] = max_ctx_source
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
-        args.json_out.write_text(
-            json.dumps(
-                {
-                    "fizbench_version": __version__,
-                    "area": args.area,
-                    "url": args.url,
-                    "model": args.model,
-                    "think": think,
-                    "stream": effective_stream,
-                    "thinking_style": thinking_style,
-                    "max_tokens": max_tokens,
-                    "n": len(rows),
-                    "pass": pass_n,
-                    "pass_rate": rate,
-                    "ttft_median": statistics.median(ttfts) if ttfts else None,
-                    "cached_read_tokens_total": sum(cached_vals) if cached_vals else None,
-                    "reasoning_tokens_total": sum(reasoning_vals) if reasoning_vals else None,
-                    "thinking_control_requested": requested_mode,
-                    "thinking_control_honored": honored,
-                    "contradicting_rows": contradicting,
-                    "thinking_control_injection": injection_summary,
-                    "rows": terse,
-                },
-                indent=2,
-            )
-        )
+        args.json_out.write_text(json.dumps(payload, indent=2))
         print(f"[fizbench] wrote {len(rows)} rows to {args.json_out}", flush=True)
 
     gate_env = os.environ.get("FIZBENCH_PASS_RATE_GATE") or os.environ.get(
         "LUCEBENCH_PASS_RATE_GATE"
     )
-    return 0 if pass_n == len(rows) or gate_env is None else 1
+    return 0 if pass_n == len(scored_rows) or gate_env is None else 1
 
 
 # Run-orchestration functions live in fizbench._orchestrate to keep this

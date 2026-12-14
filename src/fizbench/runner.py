@@ -37,6 +37,15 @@ def _as_int(val: Any) -> int | None:
     return None
 
 
+def _first_int(*candidates: Any) -> int | None:
+    """Return the first genuine integer among ``candidates`` (preserving 0)."""
+    for candidate in candidates:
+        val = _as_int(candidate)
+        if val is not None:
+            return val
+    return None
+
+
 def _extract_timings(
     usage: dict[str, Any] | None,
     payload: dict[str, Any] | None = None,
@@ -87,31 +96,18 @@ def extract_token_details(
     ctd = ctd if isinstance(ctd, dict) else {}
     otd = u.get("output_tokens_details")
     otd = otd if isinstance(otd, dict) else {}
-    reasoning_tokens = (
-        _as_int(ctd.get("reasoning_tokens"))
-        or _as_int(otd.get("reasoning_tokens"))
-        or _as_int(u.get("reasoning_tokens"))
-        or _as_int(u.get("thinking_tokens"))
+    reasoning_tokens = _first_int(
+        ctd.get("reasoning_tokens"),
+        otd.get("reasoning_tokens"),
+        u.get("reasoning_tokens"),
+        u.get("thinking_tokens"),
     )
-    if reasoning_tokens is None:
-        # Preserve explicit 0 when present (or returns None when absent).
-        for candidate in (
-            ctd.get("reasoning_tokens"),
-            otd.get("reasoning_tokens"),
-            u.get("reasoning_tokens"),
-            u.get("thinking_tokens"),
-        ):
-            val = _as_int(candidate)
-            if val is not None:
-                reasoning_tokens = val
-                break
 
     ptd = u.get("prompt_tokens_details")
     ptd = ptd if isinstance(ptd, dict) else {}
     itd = u.get("input_tokens_details")
     itd = itd if isinstance(itd, dict) else {}
-    cached_read_tokens: int | None = None
-    for candidate in (
+    cached_read_tokens = _first_int(
         u.get("cached_read_tokens"),
         ptd.get("cached_tokens"),
         itd.get("cached_tokens"),
@@ -120,11 +116,7 @@ def extract_token_details(
         u.get("prompt_cached_tokens"),
         t.get("prompt_n_cached"),
         t.get("cache_n"),
-    ):
-        val = _as_int(candidate)
-        if val is not None:
-            cached_read_tokens = val
-            break
+    )
 
     return cached_read_tokens, reasoning_tokens
 
