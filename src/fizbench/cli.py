@@ -13,6 +13,7 @@ import json
 import os
 import statistics
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -36,12 +37,22 @@ from fizbench.areas import (
     smoke,
     truthfulqa_mc1,
 )
+from fizbench.envelope import SCHEMA_VERSION, build_envelope, write_envelope
 from fizbench.model_cards import (
     card_is_thinking_capable,
     card_sampling,
     normalize_model_card_stem,
     resolve_card,
 )
+from fizbench.profiles import (
+    BudgetTracker,
+    append_checkpoint_row,
+    checkpoint_key,
+    get_profile,
+    load_completed_keys,
+    resolve_case_selection,
+)
+from fizbench.results_csv import write_results_csv
 from fizbench.runner import run_case
 
 _AUTH_ENV_EMPTY_MSG = "--auth-env {name}: env var is empty or unset"
@@ -114,6 +125,131 @@ def _write_area_json(
             default=str,
         )
     )
+
+
+def _endpoint_host(url: str) -> str:
+    """Host portion of a base URL (fallback: the URL itself, whitespace-free)."""
+    if "://" in url:
+        return url.split("://", 1)[1].split("/", 1)[0]
+    return url
+
+
+def _phase2_export(
+    args: argparse.Namespace,
+    *,
+    area: str,
+    rows: list[dict[str, Any]],
+    think: bool,
+) -> None:
+    """Write ``--results-csv`` / ``--results-envelope`` outputs for one run.
+
+    The CSV carries the canonical 12-field ``result-schema.md`` shape via
+    :mod:`fizbench.results_csv`; the JSON envelope is the versioned
+    CONTRACT-003 §2 export (content-free records, null-not-zero telemetry).
+    Neither file ever receives prompt / output / session text.
+    """
+    scored = [r for r in rows if not longctx.is_skipped_ctx_limit_row(r)]
+    ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    run_id = f"{args.name or _endpoint_host(args.url)}-{area}-{ts}"
+    csv_rows: list[dict[str, Any]] = []
+    records: list[dict[str, Any]] = []
+    for r in scored:
+        passed = bool(r.get("pass"))
+        wall = float(r.get("wall_seconds") or 0.0)
+        ttft = r.get("ttft_seconds")
+        csv_rows.append(
+            {
+                "outcome": "accepted" if passed else "rejected",
+                "accepted_at_first_review": "yes" if passed else "no",
+                "review_rounds": 1,
+                "failure_reason": "none" if passed else "other",
+                "duration_min": round(wall / 60.0, 3),
+                "input_tokens": r.get("prompt_tokens"),
+                "cached_read_tokens": r.get("cached_read_tokens"),
+                "output_tokens": r.get("completion_tokens"),
+                "model": args.model,
+                "host": _endpoint_host(args.url),
+                "job_kind": "work",
+                "pool_spent": None,
+            }
+        )
+        records.append(
+            {
+                "schema_version": SCHEMA_VERSION,
+                "run_id": run_id,
+                "timestamp": ts,
+                "harness": "fizbench",
+                "harness_version": __version__,
+                "area": area,
+                "model": args.model,
+                "endpoint": args.url,
+                "score": {"passed": int(passed), "total": 1, "pass_rate": 1.0 if passed else 0.0},
+                "timing": {
+                    "wall_seconds": wall,
+                    "ttft_ms": round(float(ttft) * 1000) if isinstance(ttft, int | float) else None,
+                    "prefill_ms": None,
+                    "decode_ms": None,
+                    "decode_tokens_per_sec": None,
+                },
+                "tokens": {
+                    "prompt_tokens": r.get("prompt_tokens"),
+                    "completion_tokens": r.get("completion_tokens"),
+                    "cached_read_tokens": r.get("cached_read_tokens"),
+                    "reasoning_tokens": r.get("reasoning_tokens"),
+                },
+                "metadata": {
+                    "grader_version": __version__,
+                    "thinking_style": getattr(args, "thinking_style", "auto"),
+                    "think": think,
+                    "quant": None,
+                    "host": None,
+                    "axes": None,
+                },
+            }
+        )
+    if args.results_csv is not None:
+        args.results_csv.parent.mkdir(parents=True, exist_ok=True)
+        n = write_results_csv(csv_rows, str(args.results_csv))
+        print(f"[fizbench] wrote {n} result rows to {args.results_csv}", flush=True)
+    if args.results_envelope is not None:
+        envelope = build_envelope(
+            records,
+            run_id=run_id,
+            harness="fizbench",
+            harness_version=__version__,
+            timestamp=ts,
+        )
+        m = write_envelope(envelope, str(args.results_envelope))
+        print(f"[fizbench] wrote {m}-record envelope to {args.results_envelope}", flush=True)
+
+
+def _warn_phase2_scope(args: argparse.Namespace, where: str) -> None:
+    """Note on stderr when Phase 2B flags are set outside the supported path.
+
+    Budget/resume/checkpoint/export wiring currently covers standard
+    single-area runs; sweeps and the forked forge / agent_recorded runners
+    ignore these flags for now (Phase 3 follow-up). Warn rather than fail
+    silently so an operator does not think caps were enforced.
+    """
+    active = [
+        name
+        for name, value in (
+            ("--profile", getattr(args, "profile", None)),
+            ("--max-wall-seconds", getattr(args, "max_wall_seconds", None)),
+            ("--max-cases", getattr(args, "max_cases", None)),
+            ("--resume", getattr(args, "resume", None)),
+            ("--results-csv", getattr(args, "results_csv", None)),
+            ("--results-envelope", getattr(args, "results_envelope", None)),
+        )
+        if value is not None
+    ]
+    if active:
+        print(
+            f"[fizbench] note: {', '.join(active)} apply to standard single-area "
+            f"runs only; ignored for {where}.",
+            file=sys.stderr,
+            flush=True,
+        )
 
 
 def _summarize_injection(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -557,9 +693,9 @@ def main() -> int:
     ap.add_argument(
         "--longctx-tier",
         choices=["quick", "full"],
-        default="full",
+        default=None,
         help="Long-context tier subset: 'quick' (32k, 64k) or 'full' "
-        "(32k, 64k, 128k, 256k; default).",
+        "(32k, 64k, 128k, 256k). Defaults to --profile's tier, else 'full'.",
     )
     ap.add_argument(
         "--max-ctx",
@@ -613,6 +749,52 @@ def main() -> int:
         "gateways (OpenRouter); leave at 1 for single-GPU "
         "local servers since concurrent requests just queue.",
     )
+    ap.add_argument(
+        "--profile",
+        choices=["quick", "full"],
+        default=None,
+        help="Tiered cost/runtime profile (FEAT-008): 'quick' caps per-area "
+        "case counts and selects the quick longctx tier for fast PR gates; "
+        "'full' is unbounded release/calibration coverage. Explicit "
+        "--questions / --longctx-tier flags override the profile defaults.",
+    )
+    ap.add_argument(
+        "--max-wall-seconds",
+        type=float,
+        default=None,
+        help="Run-budget guard: stop cleanly BEFORE starting a new case once "
+        "wall time since launch exceeds this many seconds (partial results "
+        "are preserved).",
+    )
+    ap.add_argument(
+        "--max-cases",
+        type=int,
+        default=None,
+        help="Run-budget guard: stop cleanly before starting a new case once "
+        "this many cases have completed in the run.",
+    )
+    ap.add_argument(
+        "--resume",
+        type=Path,
+        default=None,
+        help="Checkpoint JSONL path. Completed (area, case_id) pairs recorded "
+        "in the file are skipped; each finished case appends a checkpoint row "
+        "so interrupted runs can resume without re-paying for finished work.",
+    )
+    ap.add_argument(
+        "--results-csv",
+        type=Path,
+        default=None,
+        help="Write the canonical 12-field result-schema.md CSV (via "
+        "fizbench.results_csv) for this run's graded rows.",
+    )
+    ap.add_argument(
+        "--results-envelope",
+        type=Path,
+        default=None,
+        help="Write the CONTRACT-003 §2 versioned JSON envelope "
+        "(schema_version/run_id/harness/records; content-free) for this run.",
+    )
 
     args = ap.parse_args()
 
@@ -620,6 +802,29 @@ def main() -> int:
         ap.error("--parallel must be >= 1")
     if args.max_ctx is not None and args.max_ctx <= 0:
         ap.error("--max-ctx must be > 0")
+    if args.max_wall_seconds is not None and args.max_wall_seconds <= 0:
+        ap.error("--max-wall-seconds must be > 0")
+    if args.max_cases is not None and args.max_cases < 1:
+        ap.error("--max-cases must be >= 1")
+
+    # ── Profile resolution (Phase 2B). Profile supplies defaults only —
+    # explicit --questions / --longctx-tier always win. Resolved here so
+    # every downstream path (selection, sweep dispatch) sees concrete values.
+    args.questions, args.longctx_tier = resolve_case_selection(
+        profile=args.profile,
+        questions=args.questions,
+        longctx_tier=args.longctx_tier,
+    )
+    if args.profile:
+        prof = get_profile(args.profile)
+        print(
+            f"[fizbench] profile={prof.name} questions={args.questions if args.questions is not None else 'unbounded'} "
+            f"longctx_tier={args.longctx_tier}",
+            flush=True,
+        )
+    if args.resume is not None and args.resume.exists():
+        n_done = len(load_completed_keys(args.resume))
+        print(f"[fizbench] resume: {n_done} completed case(s) in {args.resume}", flush=True)
 
     # ── --list-models: machine-readable id dump + exit. Skips area
     # validation, the version banner, and preflight so the output is
@@ -813,6 +1018,7 @@ def main() -> int:
     if len(args.areas_list) > 1:
         from fizbench._orchestrate import _run_sweep
 
+        _warn_phase2_scope(args, "multi-area sweeps")
         return _run_sweep(args)
 
     # Single area from here on — alias into args.area so the existing
@@ -824,6 +1030,8 @@ def main() -> int:
     # forge — early branch, write its own JSON.
     if args.area == "agent_recorded":
         from fizbench.areas.agent_recorded import run_agent_recorded_area
+
+        _warn_phase2_scope(args, "agent_recorded")
 
         max_tokens_eff = args.max_tokens if args.max_tokens is not None else 512
         try:
@@ -892,6 +1100,8 @@ def main() -> int:
     # run_case + a grader. Dispatch early.
     if args.area == "forge":
         from fizbench.areas.forge import run_forge_area
+
+        _warn_phase2_scope(args, "forge")
 
         max_tokens = args.max_tokens if args.max_tokens is not None else 4096
         try:
@@ -1028,6 +1238,14 @@ def main() -> int:
         return row, graded
 
     rows: list[dict[str, Any]] = []
+    # Phase 2B budget guard + resumable checkpoints (sequential path). The
+    # parallel path ignores both for now — concurrent futures are already
+    # in flight when a cap trips (Phase 3 follow-up).
+    tracker: BudgetTracker | None = None
+    if args.max_wall_seconds is not None or args.max_cases is not None:
+        tracker = BudgetTracker(max_wall_seconds=args.max_wall_seconds, max_cases=args.max_cases)
+    completed_keys = load_completed_keys(args.resume) if args.resume is not None else set()
+    resumed_skipped = 0
     if args.parallel > 1:
         # Parallel runner: stateless HTTP gateways (OpenRouter etc.) can
         # serve many concurrent requests. Local single-GPU servers just
@@ -1044,9 +1262,45 @@ def main() -> int:
         rows.sort(key=lambda r: r["_idx"])
     else:
         for idx, case in enumerate(selected, start=1):
+            key = checkpoint_key(args.area, str(case.get("id")))
+            if key in completed_keys:
+                resumed_skipped += 1
+                continue
+            if tracker is not None and not tracker.allow_case():
+                print(
+                    f"[fizbench] budget stop: {tracker.reason}; "
+                    f"preserving {len(rows)} partial result(s)",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                break
             row, graded = _do((idx, case))
             rows.append(row)
             print(format_row(idx, row, graded), flush=True)
+            if tracker is not None:
+                tokens = (row.get("prompt_tokens") or 0) + (row.get("completion_tokens") or 0)
+                tracker.note_case(wall_seconds=row.get("wall_seconds"), tokens=tokens)
+            if args.resume is not None:
+                append_checkpoint_row(
+                    args.resume,
+                    {
+                        "area": args.area,
+                        "case_id": case.get("id"),
+                        "model": args.model,
+                        "pass": bool(row.get("pass")),
+                        "wall_seconds": row.get("wall_seconds"),
+                        "prompt_tokens": row.get("prompt_tokens"),
+                        "completion_tokens": row.get("completion_tokens"),
+                        "cached_read_tokens": row.get("cached_read_tokens"),
+                        "reasoning_tokens": row.get("reasoning_tokens"),
+                    },
+                )
+        if resumed_skipped:
+            print(
+                f"[fizbench] resume: skipped {resumed_skipped} already-completed case(s) "
+                f"from {args.resume}",
+                flush=True,
+            )
     for r in rows:
         r.pop("_idx", None)
 
@@ -1129,6 +1383,9 @@ def main() -> int:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(json.dumps(payload, indent=2))
         print(f"[fizbench] wrote {len(rows)} rows to {args.json_out}", flush=True)
+
+    if args.results_csv is not None or args.results_envelope is not None:
+        _phase2_export(args, area=args.area, rows=rows, think=think)
 
     gate_env = os.environ.get("FIZBENCH_PASS_RATE_GATE") or os.environ.get(
         "LUCEBENCH_PASS_RATE_GATE"
