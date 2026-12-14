@@ -10,7 +10,7 @@ the strict metric is preserved alongside for regression detection.
 
 from __future__ import annotations
 
-from lucebench.areas.longctx import grade_longctx, grade_longctx_case
+from fizbench.areas.longctx import grade_longctx, grade_longctx_case
 
 
 def _row(content: str) -> dict[str, str]:

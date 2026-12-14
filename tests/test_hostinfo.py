@@ -1,4 +1,4 @@
-"""Tests for ``lucebench.hostinfo`` — host fact probe."""
+"""Tests for ``fizbench.hostinfo`` — host fact probe."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from lucebench import hostinfo
+from fizbench import hostinfo
 
 
 def test_probe_host_info_from_file(tmp_path: Path) -> None:
@@ -203,7 +203,7 @@ def test_host_info_to_canonical_drops_legacy_scalars() -> None:
         "gpus": [{"index": 0, "name": "Test GPU"}],
         "cuda_visible_devices": None,
         "source": "client-fallback",
-        "collector": "lucebench",
+        "collector": "fizbench",
         "collected_at": "2026-05-28T20:31:42Z",
     }
     canonical = hostinfo.host_info_to_canonical(full)

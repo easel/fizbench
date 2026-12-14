@@ -1,4 +1,4 @@
-"""Tests for ``lucebench.snapshot`` — the snapshot subcommand."""
+"""Tests for ``fizbench.snapshot`` — the snapshot subcommand."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from lucebench import snapshot
+from fizbench import snapshot
 
 
 @pytest.fixture
@@ -70,6 +70,8 @@ def _stub_area_runners(monkeypatch: pytest.MonkeyPatch, areas_written: list[str]
         no_fail_fast: bool,
         prompt_thinking_control: str,
         server_honors_api_flags: bool,
+        stream: bool = False,
+        thinking_style: str = "auto",
     ) -> tuple[dict[str, Any], bool]:
         areas_written.append(area)
         n = questions if questions is not None else 3
@@ -174,7 +176,7 @@ def test_snapshot_level0_writes_required_files(
 
     # command.sh contains the actual snapshot invocation.
     cmd = (snap_dir / "command.sh").read_text()
-    assert "lucebench snapshot" in cmd
+    assert "fizbench snapshot" in cmd
     assert "--level" in cmd
     assert "level0" in cmd
 

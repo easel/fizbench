@@ -1,4 +1,4 @@
-"""Smoke tests for the ``lucebench-probe`` console script (lucebench.probe).
+"""Smoke tests for the ``fizbench-probe`` console script (fizbench.probe).
 
 Covers the pure pieces (mode-table construction, case lookup, row
 extraction, summary rendering) plus an end-to-end ``main()`` run against
@@ -13,7 +13,7 @@ import sys
 
 import pytest
 
-from lucebench import probe
+from fizbench import probe
 
 _VALID_CASE_ID = "aime2025-01"
 
@@ -110,7 +110,7 @@ def test_probe_main_against_mock_server(mock_openai_server, tmp_path, monkeypatc
     url, captured, _ = mock_openai_server
     out_dir = tmp_path / "probe-out"
     argv = [
-        "lucebench-probe",
+        "fizbench-probe",
         "--url",
         url,
         "--model",

@@ -8,39 +8,32 @@ ddx:
 
 # Project Concerns
 
-Project Concerns declare active cross-cutting context for downstream work. They
-are not principles, requirements, ADRs, test plans, or implementation tasks.
+Project Concerns declare active cross-cutting context for downstream work.
 
 ## Active Concerns
 
 | Concern | Source | Areas | Why Active | Key Practices |
 |---------|--------|-------|------------|---------------|
-| language-runtime: python-uv | assumption | `area:cli`, `area:package` | Package is Python 3.10+ with `uv`/`hatch` packaging and pytest/ruff CI | Keep stdlib-first where practical; pin dev tools via `pyproject` extras; hatch-vcs tags are the version source of truth |
-| architecture-style: library-cli | assumption | `area:cli`, `area:harness` | Product is an installable library + console scripts, not a service | Preserve public entry points (`lucebench`, probe, regrade); avoid server process ownership inside the package |
-| verification | library (practices) | `area:cli`, `area:harness`, `area:package` | Capability claims must match runnable tests and fixtures | Zero phantom claims; wheel must ship fixtures + model cards; CI matrix 3.10–3.13 |
-| scope-discipline | assumption | `area:*` | Harness scope must not grow into a model host or full research platform | Non-goals stay in PRD; new areas need fixture ownership and a grader contract |
-| o11y-report-envelope | project-local | `area:harness`, `area:cli` | Snapshots and timings are the product surface for operators | Stable per-area JSON + `_summary.md`; version banner on every run |
+| language-runtime: python-uv | project | `area:cli`, `area:package` | Package is Python 3.10+ with `uv`/`hatch` packaging and pytest/ruff CI | Core runtime MUST stay stdlib-only (`dependencies = []`); pin optional SDKs (`anthropic`) under `[project.optional-dependencies]`; keep version consistent across `pyproject.toml` and `fizbench.__version__` |
+| architecture-style: library-cli | project | `area:cli`, `area:harness` | Product is an installable library + console scripts, not a service | Preserve primary (`fizbench`, `fizbench-probe`, `fizbench-report`, `fizbench-regrade`) and back-compat (`lucebench`, `luce-bench`, …) entry points; avoid owning server processes |
+| verification | library (practices) | `area:cli`, `area:harness`, `area:package` | Capability claims must match runnable tests and fixtures | Zero phantom claims; wheel must ship fixtures + model cards; `pytest` + `ruff check` + `ruff format --check` green |
+| scope-discipline | project | `area:*` | 4-repo boundary between `freehold`, `fizbench`, `fizeau`, and `erg` | `fizbench` owns endpoint suites + calibration export; `fizeau` owns `cmd/benchscore`/`fiz bench` agent loop; `freehold` owns model serving; `erg` owns workflow orchestration |
+| o11y-report-envelope | project-local | `area:harness`, `area:cli` | Snapshots, TTFT/prefill/decode, cache tokens, and reasoning tokens are the product surface | Persist `cached_read_tokens`, `reasoning_tokens`, `ttft_seconds`, and `thinking_style` in row JSON and report tables; keep diagnostics separate from headline scores |
 
 ## Project Overrides
 
 | Concern | Practice | Override | Authority |
 |---------|----------|----------|-----------|
-| language-runtime | shipped default `typescript-bun` | Use **Python + uv/hatch** | Codebase + packaging contract (`pyproject.toml`) — ADR optional |
-| frontend-framework | shipped default `react-nextjs` | **None selected** — no product UI | Product is CLI-only |
-| e2e-framework | shipped default `e2e-playwright` | **None selected** — no browser UI | Coverage via pytest unit + optional live endpoint runs |
-| auth-provider | shipped default `auth-local-sessions` | **None selected** — no multi-tenant product auth | Endpoint auth is caller-supplied (`--auth-env`) |
+| language-runtime | shipped default `typescript-bun` | Use **Python + uv/hatch (stdlib-only core)** | `pyproject.toml` + `ADR-004` |
+| frontend-framework | shipped default `react-nextjs` | **None selected** — CLI/library only | PRD Non-Goals |
+| e2e-framework | shipped default `e2e-playwright` | **None selected** — pytest + local HTTP mock server | `tests/conftest.py` |
+| auth-provider | shipped default `auth-local-sessions` | **None selected** — caller-supplied `--auth-env` | `CONTRACT-001` |
 
 ## Area Labels
 
-- `area:cli` — console scripts and argparse UX
-- `area:harness` — areas, runners, graders, fixtures, snapshots
-- `area:package` — packaging, PyPI, wheel contents, versioning
+- `area:cli` — console scripts, argparse UX, thinking-style & stream flags
+- `area:harness` — areas, runners, graders, fixtures, snapshots, telemetry
+- `area:package` — packaging, stdlib-only core, wheel contents, versioning
 - `area:judge` — LLM judge backends and cache
 - `area:docs` — README and HELIX artifacts
-
-## Concern Conflicts
-
-| Conflict | Resolution |
-|----------|------------|
-| Broad academic coverage vs install lightness | Prefer vendored, bounded fixtures; do not absorb full lm-eval task zoo |
-| Live API judge cost vs offline CI | Default unit tests mock/seam; live judge is opt-in via env |
+- `area:calibration` — `result-schema.md` export and `Power` 1–10 calibration

@@ -1,4 +1,4 @@
-"""Unit tests for lucebench._display (console row formatting).
+"""Unit tests for fizbench._display (console row formatting).
 
 Table-driven coverage of the easy-to-regress display conventions:
 the throughput ``*``-fallback rules and the prefill-vs-ttft precedence
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from lucebench._display import (
+from fizbench._display import (
     _format_throughput,
     _format_timing,
     _format_tokens,

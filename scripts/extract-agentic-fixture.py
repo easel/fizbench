@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mine a Claude Code or Codex session JSONL into a lucebench fixture case.
+"""Mine a Claude Code or Codex session JSONL into a fizbench fixture case.
 
 This is the collector behind the ``agent_recorded`` evaluation area.
 It walks one session file (Claude Code's

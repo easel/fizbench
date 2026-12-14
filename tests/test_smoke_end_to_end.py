@@ -16,8 +16,8 @@ import sys
 
 
 def _run_cli(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
-    """Invoke `python -m lucebench.cli ...` and capture stdout/stderr."""
-    cmd = [sys.executable, "-m", "lucebench.cli", *args]
+    """Invoke `python -m fizbench.cli ...` and capture stdout/stderr."""
+    cmd = [sys.executable, "-m", "fizbench.cli", *args]
     return subprocess.run(
         cmd,
         capture_output=True,
@@ -36,7 +36,7 @@ def _run_cli_passthrough(*args: str) -> subprocess.CompletedProcess:
 
 
 def test_single_area_smoke(mock_openai_server, tmp_path):
-    """`lucebench --area code` against the mock server produces a JSON-out row."""
+    """`fizbench --area code` against the mock server produces a JSON-out row."""
     url, captured, _ = mock_openai_server
     out_json = tmp_path / "code.json"
     result = _run_cli_passthrough(

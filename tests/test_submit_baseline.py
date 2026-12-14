@@ -1,4 +1,4 @@
-"""Tests for ``lucebench.submit_baseline`` — the level3 → baselines-repo bridge."""
+"""Tests for ``fizbench.submit_baseline`` — the level3 → baselines-repo bridge."""
 
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 
-from lucebench import submit_baseline
-from lucebench.levels import LEVELS
+from fizbench import submit_baseline
+from fizbench.levels import LEVELS
 
 
 def _git(repo: Path, *args: str) -> str:

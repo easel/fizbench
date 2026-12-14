@@ -8,8 +8,8 @@ and grader checks are tighter than TruthfulQA's variable-N MC.
 
 from __future__ import annotations
 
-from lucebench.areas import hellaswag
-from lucebench.cli import AREAS
+from fizbench.areas import hellaswag
+from fizbench.cli import AREAS
 
 
 def test_hellaswag_cases_load():

@@ -1,8 +1,8 @@
 """Tier-2 client-thinking-budget tests (mocked HTTP/SSE — no live server).
 
 Covers the streaming abort + forced-`</think>` re-prompt path in
-``lucebench.runner.run_case`` and the comparability/reporting rules in
-``lucebench.report``:
+``fizbench.runner.run_case`` and the comparability/reporting rules in
+``fizbench.report``:
 
   * reasoning_content stream over budget → abort, continuation built with
     terminator + assistant-prefill, mode="client_abort", engaged=True.
@@ -23,9 +23,9 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock, patch
 
-from lucebench.report import budgeted_mode_stats
-from lucebench.runner import run_case
-from lucebench.schema import CanonicalRow, ClientThinking
+from fizbench.report import budgeted_mode_stats
+from fizbench.runner import run_case
+from fizbench.schema import CanonicalRow, ClientThinking
 
 # ────────────────────────────────────────────────────────────────────
 # SSE / non-streaming mocks
@@ -131,7 +131,7 @@ def test_reasoning_content_over_budget_aborts_and_reprompts():
     assert cont["stream"] is False
     assert cont["max_tokens"] == 1234  # card reply reserve
     assert cont["chat_template_kwargs"] == {"enable_thinking": False}
-    assert cont["reasoning_effort"] == "none"
+    assert "reasoning_effort" not in cont
     # Last message is the assistant prefill: partial reasoning + terminator.
     last = cont["messages"][-1]
     assert last["role"] == "assistant"
@@ -471,8 +471,8 @@ def test_budgeted_stats_ignores_single_pass_rows():
 
 def test_row_stats_does_not_pool_client_abort_with_single_pass():
     """report._row_stats keeps client_abort rows out of the single-pass pool."""
-    from lucebench.report import _row_stats
-    from lucebench.schema import CanonicalResult
+    from fizbench.report import _row_stats
+    from fizbench.schema import CanonicalResult
 
     canon = CanonicalResult(
         rows=[

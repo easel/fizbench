@@ -12,7 +12,7 @@ giving up.
 
 from __future__ import annotations
 
-from lucebench.areas.humaneval import grade_completion
+from fizbench.areas.humaneval import grade_completion
 
 
 def test_clean_completion_passes():

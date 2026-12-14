@@ -1,4 +1,4 @@
-"""Tests for the canonical schema, normalizer, and ``lucebench regrade`` CLI.
+"""Tests for the canonical schema, normalizer, and ``fizbench regrade`` CLI.
 
 Each test is the smallest fixture that exercises one specific contract
 the user has been bitten by:
@@ -25,11 +25,11 @@ from typing import Any
 
 import pytest
 
-from lucebench import schema
-from lucebench.areas import ds4_eval
-from lucebench.normalize import _normalize_pass_rate, normalize_result
-from lucebench.regrade import _format_markdown, regrade_result
-from lucebench.schema import CanonicalResult
+from fizbench import schema
+from fizbench.areas import ds4_eval
+from fizbench.normalize import _normalize_pass_rate, normalize_result
+from fizbench.regrade import _format_markdown, regrade_result
+from fizbench.schema import CanonicalResult
 
 
 def _fake_choice_row_legacy(*, case_id: str, output: str, ok: bool) -> dict[str, Any]:
@@ -116,7 +116,7 @@ def test_schema_version_is_v2_or_higher():
 
 def test_host_info_dataclass_defaults():
     """``HostInfo()`` defaults: every field optional, ``gpus`` is an empty list."""
-    from lucebench.schema import GpuInfo, HostInfo
+    from fizbench.schema import GpuInfo, HostInfo
 
     h = HostInfo()
     assert h.os_pretty is None
@@ -154,7 +154,7 @@ def test_each_area_module_exports_grader_version():
     Adding a new area without bumping/declaring this constant breaks the
     comparability guard rail.
     """
-    from lucebench.areas import (
+    from fizbench.areas import (
         agent,
         agent_recorded,
         gsm8k,
@@ -357,7 +357,7 @@ def test_normalize_historical_result_gets_unknown_host():
 
 def test_normalize_extracts_host_from_props_helper():
     """``extract_host_from_props`` lifts ``/props.host`` into a HostInfo."""
-    from lucebench.normalize import extract_host_from_props
+    from fizbench.normalize import extract_host_from_props
 
     props = {
         "host": {
@@ -495,7 +495,7 @@ def test_regrade_differs_when_grader_version_bumped(monkeypatch):
     # Simulate a future grader by patching the area's grade_case and
     # bumping its GRADER_VERSION. The regrade CLI rebuilds the area map
     # at import; we have to also patch the cached _AREAS entry.
-    from lucebench import regrade as regrade_mod
+    from fizbench import regrade as regrade_mod
 
     def always_fail(case, row):
         return {
@@ -580,7 +580,7 @@ def test_regrade_writes_canonical_json_next_to_source(tmp_path):
         )
     )
 
-    from lucebench.regrade import main as regrade_main
+    from fizbench.regrade import main as regrade_main
 
     rc = regrade_main([str(tmp_path / "run-A"), "--out", str(tmp_path / "report.md")])
     assert rc == 0
@@ -623,7 +623,7 @@ def test_regrade_skips_props_and_metadata_files(tmp_path):
     (tmp_path / "run-A" / "props.json").write_text('{"arch": "qwen35"}')
     (tmp_path / "run-A" / "command.sh").write_text("# anything")
 
-    from lucebench.regrade import main as regrade_main
+    from fizbench.regrade import main as regrade_main
 
     rc = regrade_main([str(tmp_path / "run-A"), "--out", str(tmp_path / "r.md"), "--no-per-input"])
     assert rc == 0

@@ -15,23 +15,25 @@ ddx:
 # Feature Specification: FEAT-005 — Packaging & install surface
 
 **Feature ID**: FEAT-005  
-**Status**: Specified (Built / Deploy blocked on PyPI)  
+**Status**: In Build (`fizbench` v0.3.0)  
 **Priority**: P0  
 **Owner**: maintainers  
-**Covered PRD Subsystem(s)**: Packaging and compatibility  
-**Covered PRD Requirements**: FR-25, FR-26; P2 public PyPI  
+**Covered PRD Subsystem(s)**: Package Identity & Runtime Footprint  
+**Covered PRD Requirements**: FR-1, FR-2  
 **Cross-Subsystem Rationale**: None.
 
 ## Overview
 
-Package installs on Python 3.10–3.13 with documented entry points; the
-wheel includes fixtures and model cards. Vision KPI requires
-`uvx lucebench` without cloning once PyPI trusted publishing works.
+Package `fizbench` (`v0.3.0`) installs on Python 3.10–3.13 with stdlib-only
+core runtime (`dependencies = []`), primary entry points (`fizbench`,
+`fizbench-probe`, `fizbench-report`, `fizbench-regrade`), backwards-compatibility
+aliases (`lucebench`, `luce-bench`, …), and bundled fixtures + model cards.
 
 ## Ideal Future State
 
-Any engineer runs `uvx lucebench --base-url …` against a release version
-from PyPI; git pins remain for unreleased commits.
+Any engineer runs `uvx fizbench --base-url …` with zero heavy runtime dependencies
+while existing scripts using `lucebench` / `luce-bench` continue working via thin
+deprecation shims.
 
 ## Problem Statement
 
@@ -42,9 +44,9 @@ from PyPI; git pins remain for unreleased commits.
 
 ## Requirements
 
-- **PKG-01**. Package installs on Python 3.10–3.13 with entry points for main bench, probe, and regrade.
-- **PKG-02**. Wheel contents include fixtures and bundled model cards required for shipped areas.
-- **PKG-03**. Version derives from git tags via hatch-vcs; banner shows installed version.
+- **PKG-01**. Package installs on Python 3.10–3.13 with `dependencies = []` (stdlib-only core; optional `[forge]`/`[judge]`) and primary entry points (`fizbench`, `fizbench-probe`, `fizbench-report`, `fizbench-regrade`) plus `lucebench`/`luce-bench` back-compat aliases.
+- **PKG-02**. Wheel contents include fixtures, bundled model cards, and the thin `lucebench` deprecation shim.
+- **PKG-03**. Package version is `0.3.0` (`pyproject.toml`); banner prints `[fizbench] v<version>`.
 - **PKG-04**. CI publishes to PyPI on `v*` tags via trusted publishing once publisher is configured (runbook).
 - **PKG-05**. Until PyPI is live, public docs MUST document git pin as primary install (honesty).
 

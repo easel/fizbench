@@ -1,6 +1,6 @@
 """Client-side thinking-control unit tests.
 
-Covers ``lucebench._thinking`` end-to-end without firing a real HTTP
+Covers ``fizbench._thinking`` end-to-end without firing a real HTTP
 request:
 
   * Injection resolution order — card > family map > skip.
@@ -19,7 +19,7 @@ resolution into a class) keeps the contract.
 
 from __future__ import annotations
 
-from lucebench._thinking import (
+from fizbench._thinking import (
     FAMILY_TOKENS,
     maybe_inject_thinking_token,
     verify_thinking_control,

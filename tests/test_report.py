@@ -1,4 +1,4 @@
-"""Tests for ``lucebench report`` — summary + compare markdown output.
+"""Tests for ``fizbench report`` — summary + compare markdown output.
 
 The contract under test:
 
@@ -20,7 +20,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from lucebench import report
+from fizbench import report
 
 
 def _fake_area_payload(
@@ -252,7 +252,7 @@ def test_multi_gpu_compact_descriptor() -> None:
             "power_limit_w": 175,
         }
     )
-    from lucebench.schema import host_from_dict
+    from fizbench.schema import host_from_dict
 
     h_same = host_from_dict(same_host)
     same_label = report._host_short(h_same)

@@ -19,8 +19,8 @@ import io
 import json
 from unittest.mock import MagicMock, patch
 
-from lucebench.cli import resolve_model
-from lucebench.runner import DEFAULT_SYSTEM_PROMPT, build_prompt, run_case
+from fizbench.cli import resolve_model
+from fizbench.runner import DEFAULT_SYSTEM_PROMPT, build_prompt, run_case
 
 # ────────────────────────────────────────────────────────────────────
 # Helpers
@@ -192,58 +192,105 @@ def test_run_case_stamps_sampling_provenance_on_row():
     }
 
 
-def test_run_case_thinking_control_fields_always_shipped():
+def test_run_case_thinking_style_qwen():
+    """qwen style sends ONLY chat_template_kwargs."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
-    # nothink mode
-    sent = _capture_body(case, think=False)
+    sent = _capture_body(case, think=False, thinking_style="qwen")
     assert sent["body"]["chat_template_kwargs"] == {"enable_thinking": False}
-    assert sent["body"]["thinking"] == {"type": "disabled"}
-    assert sent["body"]["reasoning_effort"] == "none"
-    # think mode
-    sent = _capture_body(case, think=True)
+    assert "thinking" not in sent["body"]
+    assert "reasoning_effort" not in sent["body"]
+
+    sent = _capture_body(case, think=True, thinking_style="qwen")
     assert sent["body"]["chat_template_kwargs"] == {"enable_thinking": True}
-    assert sent["body"]["thinking"] == {"type": "enabled"}
-    assert sent["body"]["reasoning_effort"] == "high"
+    assert "thinking" not in sent["body"]
+    assert "reasoning_effort" not in sent["body"]
 
 
-def test_run_case_reasoning_effort_flows_into_body():
-    """--reasoning-effort {low,medium,high} sets the think-mode field."""
+def test_run_case_thinking_style_openai():
+    """openai style sends ONLY reasoning_effort."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     for effort in ("low", "medium", "high"):
-        sent = _capture_body(case, think=True, reasoning_effort=effort)
+        sent = _capture_body(case, think=True, thinking_style="openai", reasoning_effort=effort)
         assert sent["body"]["reasoning_effort"] == effort
-    # nothink always sends "none" regardless of the requested effort.
-    sent = _capture_body(case, think=False, reasoning_effort="medium")
+        assert "chat_template_kwargs" not in sent["body"]
+        assert "thinking" not in sent["body"]
+    sent = _capture_body(case, think=False, thinking_style="openai", reasoning_effort="medium")
     assert sent["body"]["reasoning_effort"] == "none"
+    assert "chat_template_kwargs" not in sent["body"]
+    assert "thinking" not in sent["body"]
 
 
 def test_run_case_default_reasoning_effort_is_high():
-    """Back-compat: unset effort keeps the pre-flag default of 'high'."""
+    """Unset effort in openai style defaults to 'high'."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
-    sent = _capture_body(case, think=True)
+    sent = _capture_body(case, think=True, thinking_style="openai")
     assert sent["body"]["reasoning_effort"] == "high"
 
 
-def test_run_case_thinking_budget_tokens_added_in_think():
-    """--thinking-budget-tokens N adds thinking.budget_tokens in think mode."""
+def test_run_case_thinking_style_anthropic_and_budget_tokens():
+    """anthropic style sends ONLY thinking (plus budget_tokens in think mode)."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
-    sent = _capture_body(case, think=True, thinking_budget_tokens=1024)
+    sent = _capture_body(case, think=True, thinking_style="anthropic", thinking_budget_tokens=1024)
     assert sent["body"]["thinking"] == {"type": "enabled", "budget_tokens": 1024}
+    assert "chat_template_kwargs" not in sent["body"]
+    assert "reasoning_effort" not in sent["body"]
 
 
 def test_run_case_thinking_budget_tokens_noop_in_nothink():
     """budget_tokens is a no-op in nothink — the disabled block is untouched."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
-    sent = _capture_body(case, think=False, thinking_budget_tokens=1024)
+    sent = _capture_body(case, think=False, thinking_style="anthropic", thinking_budget_tokens=1024)
     assert sent["body"]["thinking"] == {"type": "disabled"}
     assert "budget_tokens" not in sent["body"]["thinking"]
 
 
 def test_run_case_thinking_budget_tokens_unset_omitted():
-    """Unset budget → no budget_tokens field (byte-identical to before)."""
+    """Unset budget in anthropic style → no budget_tokens field."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
-    sent = _capture_body(case, think=True)
+    sent = _capture_body(case, think=True, thinking_style="anthropic")
+    assert sent["body"]["thinking"] == {"type": "enabled"}
     assert "budget_tokens" not in sent["body"]["thinking"]
+
+
+def test_run_case_thinking_style_off_omits_all_thinking_fields():
+    """off style sends NONE of chat_template_kwargs, thinking, or reasoning_effort."""
+    case = {"id": "x", "kind": "integer", "question": "1+1?"}
+    for think in (False, True):
+        sent = _capture_body(case, think=think, thinking_style="off")
+        assert "chat_template_kwargs" not in sent["body"]
+        assert "thinking" not in sent["body"]
+        assert "reasoning_effort" not in sent["body"]
+
+
+def test_run_case_thinking_style_auto_selects_per_provider():
+    """auto style picks openai for api.openai.com, anthropic for claude, qwen for localhost."""
+    case = {"id": "x", "kind": "integer", "question": "1+1?"}
+
+    def _capture_for(url: str, model: str, **kw) -> dict:
+        sent: dict = {}
+
+        def fake_urlopen(req, timeout=None):
+            sent["body"] = json.loads(req.data)
+            return _mock_urlopen(_chat_response())
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            run_case(url=url, case=case, model=model, **kw)
+        return sent["body"]
+
+    openai_body = _capture_for("https://api.openai.com", "o3", think=True)
+    assert openai_body["reasoning_effort"] == "high"
+    assert "chat_template_kwargs" not in openai_body
+    assert "thinking" not in openai_body
+
+    claude_body = _capture_for("https://api.anthropic.com", "claude-sonnet-4-6", think=True)
+    assert claude_body["thinking"] == {"type": "enabled"}
+    assert "chat_template_kwargs" not in claude_body
+    assert "reasoning_effort" not in claude_body
+
+    local_body = _capture_for("http://127.0.0.1:8080", "qwen3.6-27b", think=True)
+    assert local_body["chat_template_kwargs"] == {"enable_thinking": True}
+    assert "thinking" not in local_body
+    assert "reasoning_effort" not in local_body
 
 
 def test_run_case_card_tokens_win_over_family_map():
@@ -448,7 +495,7 @@ def test_run_case_streaming_captures_ttft_and_concatenates_content():
         "[DONE]",
     ]
     with patch("urllib.request.urlopen", return_value=_mock_sse_response(frames)):
-        row = run_case(url="http://localhost:8080", case=case)
+        row = run_case(url="http://localhost:8080", case=case, stream=True)
     assert row["streaming"] is True
     assert row["content"] == "The answer is 42."
     assert row["finish_reason"] == "stop"
@@ -477,7 +524,7 @@ def test_run_case_streaming_request_sets_stream_true_and_include_usage():
         )
 
     with patch("urllib.request.urlopen", side_effect=fake_urlopen):
-        run_case(url="http://localhost:8080", case=case)
+        run_case(url="http://localhost:8080", case=case, stream=True)
     assert sent["body"]["stream"] is True
     assert sent["body"]["stream_options"] == {"include_usage": True}
     # Accept: text/event-stream is what gateways inspect for SSE routing.
@@ -502,10 +549,80 @@ def test_run_case_streaming_captures_reasoning_content_for_ttft():
         "[DONE]",
     ]
     with patch("urllib.request.urlopen", return_value=_mock_sse_response(frames)):
-        row = run_case(url="http://localhost:8080", case=case)
+        row = run_case(url="http://localhost:8080", case=case, stream=True)
     assert row["reasoning_content"] == "thinking..."
     assert row["content"] == "2"
     assert row["ttft_seconds"] is not None
+
+
+def test_run_case_defaults_to_non_streaming():
+    """Default run_case preserves non-streaming POST behavior."""
+    case = {"id": "x", "kind": "integer", "question": "1+1?"}
+    sent = _capture_body(case)
+    assert sent["body"]["stream"] is False
+    assert "stream_options" not in sent["body"]
+
+
+def test_run_case_streaming_computes_prefill_and_decode_when_server_timings_absent():
+    """When server timings are absent, streaming derives prefill_ms & decode_ms from TTFT."""
+    case = {"id": "x", "kind": "integer", "question": "1+1?"}
+    frames = [
+        {"model": "m", "choices": [{"delta": {"content": "42"}, "finish_reason": "stop"}]},
+        {
+            "model": "m",
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 20,
+                "prompt_tokens_details": {"cached_tokens": 80},
+                "completion_tokens_details": {"reasoning_tokens": 5},
+            },
+        },
+        "[DONE]",
+    ]
+    with patch("urllib.request.urlopen", return_value=_mock_sse_response(frames)):
+        row = run_case(url="http://localhost:8080", case=case, stream=True)
+    assert row["timing_source"] == "stream_ttft"
+    assert isinstance(row["prefill_ms"], float)
+    assert isinstance(row["decode_ms"], float)
+    assert row["cached_read_tokens"] == 80
+    assert row["reasoning_tokens"] == 5
+
+
+def test_run_case_captures_cached_read_and_reasoning_tokens_from_multiple_server_shapes():
+    """Non-streaming & streaming capture OpenAI details, Anthropic, and local server fields."""
+    case = {"id": "x", "kind": "integer", "question": "1+1?"}
+    resp_openai = _chat_response(
+        usage={
+            "prompt_tokens": 200,
+            "completion_tokens": 50,
+            "prompt_tokens_details": {"cached_tokens": 150},
+            "completion_tokens_details": {"reasoning_tokens": 30},
+        }
+    )
+    with patch("urllib.request.urlopen", return_value=_mock_urlopen(resp_openai)):
+        row = run_case(url="http://localhost:8080", case=case)
+    assert row["cached_read_tokens"] == 150
+    assert row["reasoning_tokens"] == 30
+
+    resp_local = {
+        "choices": [{"message": {"role": "assistant", "content": "42"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 120, "completion_tokens": 20, "thinking_tokens": 8},
+        "timings": {
+            "prompt_ms": 15.5,
+            "predicted_ms": 125.0,
+            "predicted_per_second": 80.0,
+            "prompt_n_cached": 64,
+        },
+    }
+    with patch("urllib.request.urlopen", return_value=_mock_urlopen(resp_local)):
+        row_local = run_case(url="http://localhost:8080", case=case)
+    assert row_local["cached_read_tokens"] == 64
+    assert row_local["reasoning_tokens"] == 8
+    assert row_local["prefill_ms"] == 15.5
+    assert row_local["decode_ms"] == 125.0
+    assert row_local["decode_tokens_per_sec"] == 80.0
+    assert row_local["timing_source"] == "server"
 
 
 def test_run_case_stream_false_omits_include_usage_and_uses_application_json():

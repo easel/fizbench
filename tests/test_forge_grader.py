@@ -20,7 +20,7 @@ in isolation — no live server, no anthropic SDK round-trip.
 
 from __future__ import annotations
 
-from lucebench.areas.forge import (
+from fizbench.areas.forge import (
     _coerce_relaxed_json,
     _parse_plain_text_tool_calls,
     _strip_plain_text_tool_calls,

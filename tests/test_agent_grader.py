@@ -9,7 +9,7 @@ calls, and apply_patch envelopes.
 
 from __future__ import annotations
 
-from lucebench.areas.agent import grade_agent
+from fizbench.areas.agent import grade_agent
 
 
 def test_code_fence_passes():

@@ -4,7 +4,7 @@ Currently just the in-process mock OpenAI server (`mock_openai_server`).
 Spins up a stdlib ``http.server.HTTPServer`` on a random localhost port,
 serves canned ``/v1/models`` and ``/v1/chat/completions`` responses, and
 yields the base URL. Used by ``tests/test_smoke_end_to_end.py`` to drive
-the ``lucebench`` CLI against a real socket-level server without
+the ``fizbench`` CLI against a real socket-level server without
 needing an external service.
 
 The server is intentionally minimal — enough to satisfy ``run_case`` /
@@ -193,7 +193,7 @@ def mock_openai_server():
     Example:
         def test_x(mock_openai_server):
             url, captured, set_response = mock_openai_server
-            # ... drive lucebench against url ...
+            # ... drive fizbench against url ...
             assert captured[0]["body"]["model"] == "mock-model"
     """
     port = _free_port()
