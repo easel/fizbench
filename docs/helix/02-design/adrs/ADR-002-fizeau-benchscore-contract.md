@@ -14,52 +14,52 @@ ddx:
       target: FEAT-008
 ---
 
-# ADR-002: `fizbench` <-> `fizeau` `cmd/benchscore` / `fiz bench` Interface & 12-Field `result-schema.md` Export
+# ADR-002: Harness-Agnostic Agent-Loop Interface, `fizeau` Native Engine & 12-Field `result-schema.md` Export
 
 ## Problem
 
-Phase 2 requires benchmarking real multi-file agent loops in `fizeau` while
-aggregating results alongside `fizbench` endpoint suites (coding, long-context,
-reasoning, tool-use) under one consistent telemetry and reporting envelope.
-Without a narrow, versioned interface contract, either `fizbench` tightly couples
-to `fizeau` internals or `fizeau` outputs cannot be combined with endpoint scores.
+Phase 2 requires benchmarking real multi-file agent loops while aggregating
+results alongside `fizbench` endpoint suites (coding, long-context, reasoning,
+tool-use) under one consistent telemetry and reporting envelope. At the same
+time, `fizeau` is encapsulating its routing engine away from both its native
+execution engine and legacy agent wrappers, while external AGP, `herdr`, `orca`,
+and `omnigent` harnesses now exist.
 
 ## Decision
 
-We will connect `fizbench` and `fizeau` through two narrow, file/CLI-backed
-contracts (specified in `CONTRACT-003-fizeau-benchscore-export.md`):
+We will keep `fizbench`'s Phase 2 agent-loop interface **agent-, harness-, and
+protocol-agnostic** via a narrow file/CLI contract (`CONTRACT-003`):
 
-1. **Invocation boundary (`fiz bench` / `cmd/benchscore`)**: `fizbench` invokes
-   `fizeau`'s `fiz bench` (backed by `cmd/benchscore`) as an external driver,
-   passing target endpoint URL, model id, thinking/budget options, and output
-   path, rather than importing or re-implementing `fizeau` agent internals.
-2. **12-field `result-schema.md` export**: Both `fizbench` (via an export
-   projection from `CanonicalResult` / row envelopes) and `fizeau` `cmd/benchscore`
-   emit/consume a shared 12-field JSON/JSONL record covering run identity,
-   harness/version, suite/area, model, provider/endpoint, pass/score,
-   latency/TTFT, token breakdown (including `cached_read_tokens` and
+1. **Pluggable Phase 2 execution targets** (no coupling to legacy `fizeau` wrappers):
+   - Direct model endpoints (`/v1/chat/completions`, `/v1/responses`, `/v1/messages`)
+   - `fizeau`'s encapsulated native engine (`cmd/benchscore` / `fiz bench`)
+   - External harnesses: AGP-compatible runners, `herdr`, `orca`, and `omnigent`
+2. **12-field `result-schema.md` export**: Every supported Phase 2 driver and
+   `fizbench` native area emits/ingests the shared 12-field JSON/JSONL record
+   covering run identity, harness/version, suite/area, model, endpoint,
+   pass/score, latency/TTFT, token breakdown (`cached_read_tokens`,
    `reasoning_tokens`), and provenance/axis metadata.
 
 ## Why We Chose This
 
-### Over a shared RPC daemon or Go/Python FFI
-Subprocess CLI invocation plus a flat 12-field JSON/JSONL record requires zero
-cross-language runtime coupling, works cleanly in CI and local labs, and lets
-`fizbench` remain stdlib-only.
+### Over binding exclusively to `fizeau` CLI wrappers
+Legacy `fizeau` agent wrappers may be deprecated or removed. A protocol- and
+harness-agnostic adapter contract lets `fizbench` benchmark `fizeau`'s
+encapsulated native engine alongside `herdr`, `orca`, `omnigent`, and AGP
+harnesses without code churn.
 
-### Over ad hoc per-area JSON scraping
-A fixed 12-field `result-schema.md` contract ensures `fizeau` `cmd/benchscore`
-and `fizbench` agree on units (normalized fractions `[0.0, 1.0]` and ms/s) and
-token fields (`cached_read_tokens`, `reasoning_tokens`).
+### Over ad hoc per-harness JSON scraping
+A fixed 12-field `result-schema.md` contract ensures every harness and
+`fizeau`'s encapsulated routing catalog (`modelcatalog` / `catalogdist`) agree
+on normalized units and token telemetry.
 
 ## Consequences
 
-**Good**: `fizbench` can score both standalone endpoint areas and `fizeau`
-agent-loop runs through one calibration pipeline.
+**Good**: `fizbench` compares models both directly and across heterogeneous
+agent harnesses through one calibration pipeline.
 
-**Trade-offs**: Requires keeping `CONTRACT-003` synchronized with `fizeau`
-`cmd/benchscore` in Phase 2.
+**Trade-offs**: Each external harness adapter (native `fiz bench`, AGP, `herdr`,
+`orca`, `omnigent`) must emit or map into the 12-field `result-schema.md` shape.
 
-**Drift signals to watch**: Parsing human-oriented `_summary.md` tables instead
-of the 12-field JSON/JSONL export, or re-implementing `fiz bench` tasks inside
-`fizbench`.
+**Drift signals to watch**: Coupling Phase 2 driver flags to deprecated
+`fizeau` wrapper CLIs or scraping human-oriented markdown summaries.

@@ -14,58 +14,57 @@ ddx:
       target: FEAT-008
 ---
 
-# ADR-003: Multi-Axis Empirical `Power` 1–10 Calibration for `fizeau` `models.yaml`
+# ADR-003: Empirical Quality + `Power` 1–10 Calibration for `fizeau` `modelcatalog` / `catalogdist`
 
 ## Problem
 
-`fizeau` routes tasks across models using `models.yaml` (`Power` 1–10 and
-quality/capability metadata). Hand-guessed `Power` ratings drift quickly across
-new open-weight releases, quantizations (`Q4_K_M`, `Q8_0`), thinking modes, and
-long-context degradation, while collapsing everything into a single ungrounded
-number hides critical weaknesses (e.g., strong short math but broken tool calls
-or 128k context collapse).
+`fizeau`'s encapsulated model-selection and routing engine (`modelcatalog`,
+`modeleligibility`, `routing`, `quota`, `routehealth`, `routingquality`,
+`catalogdist`) relies on accurate `Quality` and `Power` (`1–10`) metadata to
+route tasks cleanly across models. Hand-guessed tiers drift across new weights,
+quantizations (`Q4_K_M`, `Q8_0`), thinking modes, and long-context degradation.
 
 ## Decision
 
-We will compute `Power` (integer/decimal scale `1.0`–`10.0`) empirically from a
-explicitly weighted multi-axis capability profile derived from discriminating
-`fizbench` and `fizeau` suites, and export both the composite `Power` score and
-per-axis breakdown for `fizeau` `models.yaml`:
+We will compute empirical **Quality** and **`Power` (`1.0`–`10.0`)** from a
+weighted multi-axis capability profile and export calibration records **directly
+to `fizeau`'s encapsulated model-selection/routing catalog (`modelcatalog` /
+`catalogdist` / `models.yaml`)**, with zero dependency on `fizeau` agent
+wrappers:
 
-1. **Five capability axes (each normalized to `[0.0, 1.0]` from `grader_version`-pinned runs)**:
+1. **Five capability axes (normalized `[0.0, 1.0]` from `grader_version`-pinned runs)**:
    - `reasoning` (`ds4-eval`)
    - `coding` (`code-exec` unit-test execution)
    - `long_context` (`longctx` 32k–256k needle/fact recall)
    - `tool_use` (`forge` over OpenAI & Anthropic)
-   - `agent_loop` (`fizeau` `fiz bench` multi-file tasks)
-2. **Operational & efficiency telemetry attached alongside `Power`** (never pooled
-   into quality pass rates): `ttft_seconds`, `decode_tokens_per_sec`,
+   - `agent_loop` (harness-agnostic Phase 2 tasks: `fizeau` native `fiz bench`, AGP, `herdr`, `orca`, `omnigent`)
+2. **Operational & efficiency telemetry attached alongside `Quality` / `Power`**
+   (never pooled into capability scores): `ttft_seconds`, `decode_tokens_per_sec`,
    `cached_read_tokens` hit ratio, and `reasoning_tokens` efficiency.
-3. **Config-pinned provenance**: Every `Power` score records `(model, quant,
-   thinking_style, think_mode, grader_versions, schema_version)` so scores across
-   incompatible modes (e.g., `think` vs `nothink`) are never silently merged.
+3. **Config-pinned provenance**: Every calibration entry records `(model, quant,
+   thinking_style, think_mode, harness, grader_versions, schema_version)` so
+   `routingquality` / `modelcatalog` never merges incompatible configurations.
 
 ## Why We Chose This
 
-### Over single-benchmark ranking (e.g., `ds4-eval` alone)
-A model that scores well on single-turn math can fail tool-calling schemas or
-multi-file edits. Multi-axis calibration exposes axis-level bottlenecks while
-producing a grounded `Power` 1–10 summary for routing.
+### Over routing calibration through `fizeau` agent wrappers
+Direct export to `modelcatalog` / `catalogdist` keeps calibration decoupled
+from deprecated wrappers and aligns directly with `fizeau`'s encapsulated
+routing architecture.
 
 ### Over folding latency into `Power`
-Routing needs *capability* (`Power` 1–10) separated from *speed/cost* (`tok/s`,
-TTFT, cache hit rate) so fast-but-weak models do not masquerade as high-Power
-models.
+`fizeau`'s `routing` / `routehealth` / `routingquality` layers need capability
+(`Quality` + `Power` 1–10) separated from speed/cache telemetry (`tok/s`, TTFT,
+`cached_read_tokens`) to make independent cost/latency/quality routing trades.
 
 ## Consequences
 
-**Good**: Gives `fizeau` `models.yaml` reproducible, auditable `Power` values
-backed by `result-schema.md` evidence.
+**Good**: Gives `fizeau`'s encapsulated routing engine (`modelcatalog` /
+`catalogdist`) reproducible, auditable empirical Quality and `Power` 1–10
+inputs.
 
-**Trade-offs**: Full `Power` calibration requires running the discriminating
-suites (`Phase 1B` + `Phase 2`); partial runs must report axis coverage
-explicitly rather than extrapolating missing axes.
+**Trade-offs**: Full calibration requires running the discriminating endpoint
+and agent-loop suites; partial runs must report `axis_coverage` explicitly.
 
-**Drift signals to watch**: Pooling `think` and `nothink` scores into one
-`Power` entry, or emitting `Power` without recording which axes were actually
-measured.
+**Drift signals to watch**: Coupling calibration output to `fizeau` wrapper
+formats, pooling `think` and `nothink` scores, or omitting `axis_coverage`.

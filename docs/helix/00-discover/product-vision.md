@@ -34,26 +34,30 @@ local and hosted providers.
    signal during iteration without burning full-suite budget on every change.
 2. **Agent- and model-agnostic and flexible** — Clean provider and transport
    adapters across OpenAI Chat/Responses, Anthropic Messages, local servers
-   (`ds4`, `QEngine`, `omlx`, `llama.cpp`), and pluggable agent-loop runners
-   starting with `fizeau` (`cmd/benchscore` / `fiz bench`).
+   (`ds4`, `QEngine`, `omlx`, `llama.cpp`), and pluggable agent-loop harnesses
+   — supporting direct model endpoints, `fizeau`'s encapsulated native engine
+   (`cmd/benchscore` / `fiz bench`), and AGP / `herdr` / `orca` / `omnigent`
+   harnesses without coupling to legacy `fizeau` CLI wrappers.
 3. **Sufficiently "hard" to be discriminating** — Real test-executed coding
    tasks (`code-exec` replacing syntax-only `ast.parse`), `32k/64k/128k/256k`
    needle/fact long-context verification, multi-turn tool-calling (`forge` over
-   OpenAI & Anthropic), hard reasoning (`ds4-eval`), and `fizeau` multi-file
-   agent-loop tasks feeding empirical Quality + `Power` 1–10 calibration into
-   `fizeau` `models.yaml`.
+   OpenAI & Anthropic), hard reasoning (`ds4-eval`), and harness-agnostic
+   multi-file agent-loop tasks feeding empirical Quality + `Power` 1–10
+   calibration directly into `fizeau`'s encapsulated model-selection/routing
+   catalog (`modelcatalog` / `catalogdist` / `models.yaml`).
 
 ## Positioning
 
 For engineers shipping local or hosted LLM inference servers (`freehold` stacks,
-`ds4`, `QEngine`, `omlx`, `llama.cpp`) and agent runtimes (`fizeau`, `erg`),
-`fizbench` is a stdlib-only core evaluation harness that runs multi-area sweeps
-against any chat/messages endpoint and orchestrates `fizeau` agent-loop runs.
-Unlike generic eval platforms that require heavy framework installs and hide
-wire-level telemetry, `fizbench` ships vendored fixtures, explicit per-provider
-`--thinking-style` control, streaming TTFT/prefill/decode and cache-token
-telemetry, and machine-readable envelopes designed to calibrate `fizeau`
-`models.yaml`.
+`ds4`, `QEngine`, `omlx`, `llama.cpp`), routing catalogs (`fizeau`), and agent
+harnesses (`herdr`, `orca`, `omnigent`, AGP-compatible runners, `erg`), `fizbench`
+is a stdlib-only core evaluation harness that runs multi-area sweeps against any
+chat/messages endpoint and orchestrates pluggable agent-loop runs. Unlike generic
+eval platforms that require heavy framework installs and hide wire-level telemetry,
+`fizbench` ships vendored fixtures, explicit per-provider `--thinking-style`
+control, streaming TTFT/prefill/decode and cache-token telemetry, and
+machine-readable envelopes exported directly to `fizeau`'s encapsulated
+model-selection and routing catalog (`modelcatalog` / `catalogdist`).
 
 ## Vision
 
@@ -83,7 +87,7 @@ endpoints without rebuilding a private eval stack.
 | Provider-agnostic transports | Clean Chat/Responses, Anthropic, local server, and `fizeau` `fiz bench` adapters |
 | Discriminating hard tasks | Real `code-exec` tests, 32k–256k `longctx`, `ds4-eval`, OpenAI/Anthropic `forge`, and `fizeau` agent loops |
 | Accurate wire telemetry | Optional `--stream` TTFT/prefill/decode, `cached_read_tokens`, `reasoning_tokens`, and `--thinking-style` |
-| Empirical `Power` 1–10 | Multi-axis scoring exported via 12-field `result-schema.md` into `fizeau` `models.yaml` |
+| Empirical `Power` 1–10 | Multi-axis Quality + `Power` exported via 12-field `result-schema.md` to `fizeau` `modelcatalog` / `catalogdist` |
 
 ## Success Definition
 

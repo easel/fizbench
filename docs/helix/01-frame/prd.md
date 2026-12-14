@@ -28,18 +28,22 @@ ddx:
 **`fizbench`** (renamed from `lucebench` / `luce-bench` at `v0.3.0`) is a
 stdlib-first capability and telemetry benchmark harness for OpenAI-compatible
 chat/responses endpoints, Anthropic-messages endpoints, local inference stacks
-(`ds4`, `QEngine`, `omlx`, `llama.cpp`), and pluggable agent loops starting with
-`fizeau` (`cmd/benchscore` / `fiz bench`).
+(`ds4`, `QEngine`, `omlx`, `llama.cpp`), and pluggable agent-loop harnesses —
+supporting direct model endpoints, `fizeau`'s encapsulated native engine
+(`cmd/benchscore` / `fiz bench`), and AGP / `herdr` / `orca` / `omnigent`
+harnesses without coupling to legacy `fizeau` CLI wrappers.
 
 It aligns the benchmark ecosystem around three owner goals:
 1. **Reasonable cost and runtime** (tiered quick/full profiles, token/cost/wall
    budgets, resumable/cached runs).
 2. **Agent- and model-agnostic flexibility** (clean provider/transport adapters
-   with explicit `--thinking-style` and pluggable agent-loop drivers).
+   with explicit `--thinking-style` and protocol-/harness-agnostic agent-loop
+   drivers).
 3. **Discriminating hardness** (`code-exec` real unit tests, `32k–256k`
    needle/fact `longctx`, `forge` over OpenAI & Anthropic, hard reasoning
-   `ds4-eval`, and `fizeau` multi-file agent loops feeding empirical Quality +
-   `Power` 1–10 calibration into `fizeau` `models.yaml`).
+   `ds4-eval`, and multi-file agent loops feeding empirical Quality + `Power`
+   1–10 calibration directly into `fizeau`'s encapsulated model-selection and
+   routing catalog: `modelcatalog` / `catalogdist` / `models.yaml`).
 
 ## Problem and Goals
 
@@ -55,9 +59,12 @@ It aligns the benchmark ecosystem around three owner goals:
 3. **Missing cache and reasoning telemetry** — Operators need first-class
    `cached_read_tokens`, `reasoning_tokens`, and optional streaming TTFT /
    prefill-vs-decode splits persisted across case rows and reports.
-4. **Disconnected agent-loop calibration** — Endpoint capability scores and
-   `fizeau` agent-loop outcomes (`cmd/benchscore` / `fiz bench`) lack a shared
-   export schema and empirical `Power` 1–10 calibration path for `models.yaml`.
+4. **Disconnected routing & agent-loop calibration** — Endpoint capability
+   scores and multi-file agent-loop outcomes (from `fizeau`'s encapsulated
+   native engine `cmd/benchscore` / `fiz bench`, or AGP / `herdr` / `orca` /
+   `omnigent` harnesses) lack a shared export schema and direct empirical
+   Quality + `Power` 1–10 calibration path into `fizeau`'s encapsulated
+   routing catalog (`modelcatalog` / `catalogdist`).
 5. **Runtime bloat** — Core endpoint benchmarking should not force heavy SDK
    dependencies when stdlib `urllib` suffices for core suites.
 
@@ -77,15 +84,23 @@ It aligns the benchmark ecosystem around three owner goals:
    unit-test execution), `longctx` -> `32k/64k/128k/256k` needle/fact
    verification, and `forge` -> OpenAI + Anthropic tool-calling transports.
 5. **Ecosystem Integration**: Maintain clean 4-repo boundaries (`freehold`,
-   `fizbench`, `fizeau`, `erg`), drive Phase 2 `fizeau` `fiz bench` runs, export
-   12-field `result-schema.md` records, and compute multi-axis empirical `Power`
-   1–10 scores for `fizeau` `models.yaml`.
+   `fizbench`, `fizeau`, `erg`), run Phase 2 agent-loop evaluations
+   agnostically across direct endpoints, `fizeau`'s encapsulated native engine
+   (`cmd/benchscore` / `fiz bench`), and AGP / `herdr` / `orca` / `omnigent`
+   harnesses, export 12-field `result-schema.md` records, and feed empirical
+   Quality + `Power` 1–10 directly to `fizeau`'s encapsulated routing catalog
+   (`modelcatalog` / `catalogdist`) with zero wrapper coupling.
 
 ### Non-Goals
 
 - Not a model host or speculative-decode server (`freehold` owns serving).
-- Not an agent-loop implementation itself (`fizeau` owns `cmd/benchscore` /
-  `fiz bench`; `fizbench` invokes it and aggregates scores).
+- Not an agent-loop implementation or routing engine itself (`fizeau` owns
+  its encapsulated routing/selection engine — `modelcatalog`, `modeleligibility`,
+  `routing`, `quota`, `routehealth`, `routingquality`, `catalogdist` — and its
+  encapsulated native execution engine `cmd/benchscore` / `fiz bench`; AGP,
+  `herdr`, `orca`, and `omnigent` own external agent harnesses).
+- Not coupled to legacy `fizeau` CLI agent wrappers (which are deprecated/outside
+  the interface boundary).
 - Not an orchestration/workspace runtime (`erg` owns workflow/workspace automation).
 - Not a bloated research task-zoo replacement for `lm-eval-harness`.
 
@@ -131,15 +146,19 @@ It aligns the benchmark ecosystem around three owner goals:
   `32k`, `64k`, `128k`, and `256k` context depths.
 - **FR-10** *(Slice 1B)*: `forge` area supports OpenAI tool-calling transport
   alongside Anthropic Messages transport.
-- **FR-11** *(Phase 2)*: `fizbench` invokes `fizeau`'s `cmd/benchscore` /
-  `fiz bench` driver for multi-file agent-loop evaluations.
+- **FR-11** *(Phase 2)*: `fizbench`'s agent-loop benchmark interface stays
+  agent-, harness-, and protocol-agnostic — supporting direct model endpoints,
+  `fizeau`'s encapsulated native engine (`cmd/benchscore` / `fiz bench`), and
+  AGP / `herdr` / `orca` / `omnigent` harnesses, with zero dependency on legacy
+  `fizeau` CLI agent wrappers.
 
 ### Subsystem: Cost Control, Export, and `Power` Calibration (Phases 2–4)
 - **FR-12** *(Phase 3)*: Tiered quick/full profiles, token/cost/wall budgets,
   and resumable/cached runs bound evaluation spend.
 - **FR-13** *(Phase 2–3)*: `fizbench` exports standardized 12-field
-  `result-schema.md` records and computes multi-axis empirical `Power` (1–10)
-  calibrations consumable by `fizeau` `models.yaml`.
+  `result-schema.md` records and feeds empirical Quality + `Power` (1–10)
+  calibrations directly to `fizeau`'s encapsulated model-selection/routing
+  catalog (`modelcatalog` / `catalogdist` / `models.yaml`).
 
 ## Constraints & Dependencies
 - **Python**: `>=3.10` (tested 3.10–3.13).
