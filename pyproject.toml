@@ -39,6 +39,7 @@ fizbench = "fizbench.cli:main"
 fizbench-probe = "fizbench.probe:main"
 fizbench-report = "fizbench.report:main"
 fizbench-regrade = "fizbench.regrade:main"
+fizbench-calibrate = "fizbench.calibrate:main"
 # Backwards-compatibility aliases for existing lucebench / luce-bench scripts.
 lucebench = "fizbench.cli:main"
 luce-bench = "fizbench.cli:main"
