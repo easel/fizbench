@@ -40,9 +40,9 @@ ddx:
 | FEAT-002 | Vendored evaluation areas | Multi-area suite with fixtures in wheel | Built | P0 | maintainers | PRD FR-8..10 | 2026-12-14 |
 | FEAT-003 | Progressive snapshots & reports | Levels, named snapshots, summary envelope | Built | P0 | maintainers | PRD FR-6..7 | 2026-12-14 |
 | FEAT-004 | Metrics honesty & regrade | Headline vs diagnostic; grader_version | Built | P0 | maintainers | PRD FR-7 | 2026-12-14 |
-| FEAT-005 | Packaging & install surface | `fizbench` v0.3.0, stdlib-only core, back-compat aliases | In Build (Phase 1A) | P0 | maintainers | PRD FR-1..2 | 2026-12-14 |
-| FEAT-006 | Streaming telemetry, cache/reasoning tokens & thinking style | `--stream` TTFT/prefill-decode, `cached_read_tokens`, `reasoning_tokens`, `--thinking-style` | In Build (Phase 1A) | P0 | maintainers | PRD FR-2, FR-4..7 | 2026-12-14 |
-| FEAT-007 | Hard discriminating endpoint graders | Slice 1B: `code-exec` unit tests, `longctx` 32k–256k, `forge` OpenAI transport | Specified (Slice 1B) | P0 | maintainers | PRD FR-8..10 | 2026-12-14 |
+| FEAT-005 | Packaging & install surface | `fizbench` v0.3.0, stdlib-only core, back-compat aliases | Built | P0 | maintainers | PRD FR-1..2 | 2026-12-14 |
+| FEAT-006 | Streaming telemetry, cache/reasoning tokens & thinking style | `--stream` TTFT/prefill-decode, `cached_read_tokens`, `reasoning_tokens`, `--thinking-style` | Built | P0 | maintainers | PRD FR-2, FR-4..7 | 2026-12-14 |
+| FEAT-007 | Hard discriminating endpoint graders | `code-exec` unit tests, `longctx` 32k–256k, `forge` OpenAI transport | Built | P0 | maintainers | PRD FR-8..10 | 2026-12-14 |
 | FEAT-008 | `fizeau` agent-loop & `Power` calibration | Phase 2–4: `cmd/benchscore`/`fiz bench`, 12-field `result-schema.md`, `Power` 1–10, quick/full budgets | Specified (Phase 2–4) | P1 | maintainers | PRD FR-11..13 | 2026-12-14 |
 
 ## Dependencies

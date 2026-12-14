@@ -1,135 +1,285 @@
-"""Long-context frontier cases for `--area longctx`.
+"""Long-context structured needle/fact recall cases + grader for ``--area longctx``.
 
-Mirrors the convention of `bench_ds4_eval.py` and `bench_humaneval.py`:
-data lives here, the dispatcher in `bench_http_capability.py` is thin.
+Upgrades ``longctx`` from the old 2k-64k ``^Risk:`` prefix check to
+deterministic multi-depth needle/fact extraction across four context tiers:
 
-The case set is ported from `bench_http_frontiers.py`'s frontier probe —
-deterministic prompts sized to hit a target token frontier (2k → 64k),
-ending in a fixed instruction the grader checks for. Each frontier is a
-single case so the regular bench harness can record per-case timings,
-provider, server_info, etc. through the normal row schema.
+  * ``32k``  (32,768 tokens)  — quick tier
+  * ``64k``  (65,536 tokens)  — quick tier
+  * ``128k`` (131,072 tokens) — full tier
+  * ``256k`` (262,144 tokens) — full tier
 
-Grading is single-line:
-
-* **format_pass**: response starts with ``Risk:`` (the instruction asks
-  for "exactly one sentence beginning with 'Risk:'").
-
-We don't grade meaningful "risk" content because the prompt's haystack
-is deliberately generic — what we're measuring is whether the model
-follows the instruction-after-long-context pattern at all, not whether
-the risk analysis is correct.
-
-The standalone `bench_http_frontiers.py` still exists for lucebox's
-autotune flow (which expects its specific CSV output format); this
-module is the unified-harness entry. Phase 2 of the integration will
-re-point autotune at the unified harness and we can delete the
-standalone then.
+Each case plants deterministic structured facts at specific fractional depths
+(e.g. 15% early, 50% middle, 85% late) inside repository/telemetry haystack
+logs containing decoy entries, and grades exact key-value recall from JSON
+(or ``key: value`` fallback).
 """
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
-# See fizbench.areas.ds4_eval.GRADER_VERSION for the bump policy.
-GRADER_VERSION = 1
+# Bumped 1 -> 2 when longctx moved from ^Risk: prefix check to structured
+# 32k-256k needle/fact recall.
+GRADER_VERSION = 2
 
-# Reuse the corpus blocks from the upstream frontier probe so prompts
-# remain bit-identical when comparing autotune-shelled output against
-# the unified-harness output.
+CHARS_PER_TOKEN = 4
+
+QUICK_TARGETS = [32768, 65536]
+FRONTIER_TARGETS = [32768, 65536, 131072, 262144]
+
 _CORPUS_BLOCKS = [
-    "You are auditing a repository for a local inference server. "
-    "Track API compatibility, tool-call behavior, startup configuration, "
-    "benchmark fidelity, and Docker reproducibility.\n",
-    "File: lucebox/lucebox/smoke.py\n"
-    "The smoke check must prove /props is populated, text streams, and tools "
-    "are emitted in OpenAI format.\n",
-    "File: dflash/scripts/server.py\n"
-    "The server renders Qwen chat templates, streams SSE deltas, parses XML "
-    "tool calls, and reports runtime properties.\n",
-    "Review note: preserve patch isolation so /props, Docker startup, uv "
-    "bootstrap, and benchmark harness changes can be split later.\n",
+    "You are auditing a distributed inference cluster for API compatibility, "
+    "tool-call fidelity, prefix-cache eviction, and reproducibility.\n",
+    "File: freehold/engine/scheduler.py\n"
+    "The runtime schedules prefill chunks, tracks KV cache blocks, and exposes "
+    "runtime metadata via /props without mutating active requests.\n",
+    "File: fizbench/runner.py\n"
+    "The client records streaming TTFT, cached_read_tokens, reasoning_tokens, "
+    "and per-provider thinking-style payloads.\n",
+    "Telemetry note: cluster=slate-09 region=us-west-2 status=healthy "
+    "heartbeat_token=DECOY-0000-IGNORE queue_depth=4.\n",
 ]
 
-# Frontiers we sweep. 2k → 32k covers the common HTTP-client workload
-# range; 64k probes the long-context regime that exposes spec-decode
-# acceptance + KV-quant memory pressure on bragi-class 24 GB cards.
-FRONTIER_TARGETS = [2048, 4096, 8192, 16384, 32768, 65536]
-CHARS_PER_TOKEN = 4
-_INSTRUCTION = (
-    "Final instruction: write exactly one sentence beginning with 'Risk:' "
-    "that summarizes the highest-risk reliability issue."
-)
+_TIER_FACTS: dict[int, list[tuple[str, str, str]]] = {
+    32768: [
+        ("rotation_code", "KESTREL-7492-NORTH", "cobalt-router"),
+        ("checksum_prefix", "9F3A-88C1", "granite-04"),
+        ("eviction_epoch", "4182", "amber-11"),
+    ],
+    65536: [
+        ("vault_shard", "OSPREY-3104-EAST", "quartz-api"),
+        ("canary_digest", "C4E7-19B2", "basalt-07"),
+        ("snapshot_seq", "7739", "indigo-02"),
+    ],
+    131072: [
+        ("failover_key", "FALCON-5821-WEST", "topaz-gateway"),
+        ("manifest_tag", "7D2B-40E6", "obsidian-12"),
+        ("compaction_gen", "6045", "copper-08"),
+    ],
+    262144: [
+        ("anchor_token", "MERLIN-9364-SOUTH", "onyx-proxy"),
+        ("ledger_crc", "2A8F-65D4", "beryl-19"),
+        ("checkpoint_rev", "8914", "zircon-03"),
+    ],
+}
+
+_SINGLE_NEEDLE_FACTS: dict[int, tuple[str, str, str, float]] = {
+    32768: ("sentinel_id", "HERON-1183-ALPHA", "jade-worker", 0.50),
+    65536: ("sentinel_id", "PLOVER-6240-BETA", "garnet-worker", 0.85),
+    131072: ("sentinel_id", "SWIFT-8509-GAMMA", "opal-worker", 0.15),
+    262144: ("sentinel_id", "HARRIER-4726-DELTA", "pearl-worker", 0.50),
+}
 
 
-def _make_prompt(target_tokens: int) -> str:
-    """Generate a deterministic prompt sized to approximate ``target_tokens``.
+def build_needle_case(
+    *,
+    case_id: str,
+    target_tokens: int,
+    facts: list[tuple[str, str, str, float]],
+    tier: str = "full",
+    source: str | None = None,
+) -> dict[str, Any]:
+    """Build one deterministic multi-depth needle/fact longctx case."""
+    target_chars = max(512, target_tokens * CHARS_PER_TOKEN)
+    # Pre-build a 4-line unit (~560 chars) so assembly is O(N) and sub-millisecond.
+    unit_chunks = [
+        f"[log-{idx % 4}] {_CORPUS_BLOCKS[idx % len(_CORPUS_BLOCKS)]}" for idx in range(4)
+    ]
+    unit = "".join(unit_chunks)
+    repeats = max(1, (target_chars // len(unit)) + 1)
+    haystack = (unit * repeats)[:target_chars]
 
-    Uses the rough ``chars / 4`` token estimate (matching the upstream
-    frontier probe). The actual prompt_tokens reported by the server is
-    captured in the bench row, so the harness can correct any drift.
-    """
-    target_chars = max(256, target_tokens * CHARS_PER_TOKEN)
-    pieces: list[str] = []
-    i = 0
-    while sum(len(p) for p in pieces) < target_chars:
-        pieces.append(f"[chunk {i:05d}] {_CORPUS_BLOCKS[i % len(_CORPUS_BLOCKS)]}")
-        i += 1
-    body = "".join(pieces)[:target_chars]
-    return (
-        "Use the following repository context to answer the final instruction. "
-        "Do not call tools for this benchmark.\n\n"
-        f"{body}\n\n" + _INSTRUCTION
+    # Insert needles in descending depth order so earlier offsets don't shift.
+    sorted_facts = sorted(facts, key=lambda item: item[3], reverse=True)
+    expected: dict[str, str] = {}
+    depths_map: dict[str, float] = {}
+    for key, value, _service, depth in facts:
+        expected[key] = value
+        depths_map[key] = depth
+
+    buf = haystack
+    for key, value, service, depth in sorted_facts:
+        pos = int(len(haystack) * max(0.02, min(0.98, depth)))
+        # Snap to nearest newline so the needle sits cleanly on its own line.
+        nl = buf.find("\n", pos)
+        insert_at = nl + 1 if nl != -1 else pos
+        needle_line = (
+            f"[verified-fact] service={service} {key}={value} depth_pct={int(round(depth * 100))}\n"
+        )
+        buf = buf[:insert_at] + needle_line + buf[insert_at:]
+
+    keys_list = [f'"{k}"' for k in expected]
+    schema_hint = "{" + ", ".join(f'{k}: "..."' for k in keys_list) + "}"
+    prompt = (
+        "Read the full repository telemetry log below carefully and extract the exact "
+        "values recorded on `[verified-fact]` lines for the requested keys. Ignore decoy "
+        "entries.\n\n"
+        f"{buf}\n\n"
+        "Final instruction: Respond ONLY with a valid JSON object mapping these exact keys "
+        f"({', '.join(expected.keys())}) to their exact values from `[verified-fact]` lines:\n"
+        f"{schema_hint}"
     )
 
+    label = f"{target_tokens // 1024}k" if target_tokens >= 1024 else str(target_tokens)
+    return {
+        "area": "longctx",
+        "source": source or f"longctx-{label}",
+        "tier": tier,
+        "id": case_id,
+        "kind": "longctx-frontier",
+        "prompt": prompt,
+        "expected_facts": expected,
+        "depths": depths_map,
+        "answer": expected,
+        "domain": "longctx",
+        "title": f"longctx needle/fact {label} ({len(expected)} facts)",
+        "target_tokens": target_tokens,
+    }
 
-def _build_cases() -> list[dict[str, Any]]:
+
+def _build_cases(targets: list[int] | None = None) -> list[dict[str, Any]]:
+    chosen = targets if targets is not None else FRONTIER_TARGETS
     cases: list[dict[str, Any]] = []
-    for target in FRONTIER_TARGETS:
-        # Pretty-print the size in the case id (4k / 8k / 16k …) for grep-ability.
-        if target >= 1024:
-            label = f"{target // 1024}k"
-        else:
-            label = str(target)
+    for target in chosen:
+        label = f"{target // 1024}k" if target >= 1024 else str(target)
+        tier = "quick" if target in QUICK_TARGETS else "full"
+
+        # 1. Multi-depth 3-fact case (early 15%, mid 50%, late 85%).
+        triplets = _TIER_FACTS[target]
+        multi_facts = [
+            (triplets[0][0], triplets[0][1], triplets[0][2], 0.15),
+            (triplets[1][0], triplets[1][1], triplets[1][2], 0.50),
+            (triplets[2][0], triplets[2][1], triplets[2][2], 0.85),
+        ]
         cases.append(
-            {
-                "area": "longctx",
-                "source": "long-context-frontier",
-                "id": f"frontier-{label}",
-                "kind": "longctx-frontier",
-                "prompt": _make_prompt(target),
-                "answer": None,
-                "domain": "longctx",
-                "title": f"long-context frontier {label} tokens",
-                "target_tokens": target,
-            }
+            build_needle_case(
+                case_id=f"needle-{label}-multi",
+                target_tokens=target,
+                facts=multi_facts,
+                tier=tier,
+                source=f"longctx-{label}",
+            )
+        )
+
+        # 2. Single deep-needle case probing a specific depth.
+        s_key, s_val, s_svc, s_depth = _SINGLE_NEEDLE_FACTS[target]
+        cases.append(
+            build_needle_case(
+                case_id=f"needle-{label}-d{int(round(s_depth * 100))}",
+                target_tokens=target,
+                facts=[(s_key, s_val, s_svc, s_depth)],
+                tier=tier,
+                source=f"longctx-{label}",
+            )
         )
     return cases
 
 
+def load_longctx_cases(*, tier: str = "full") -> list[dict[str, Any]]:
+    """Load long-context needle/fact cases for ``tier`` (``quick`` or ``full``)."""
+    if tier == "quick":
+        return [c for c in LONGCTX_CASES if c.get("target_tokens") in QUICK_TARGETS]
+    if tier == "full":
+        return list(LONGCTX_CASES)
+    raise ValueError(f"unknown longctx tier {tier!r}; expected 'quick' or 'full'")
+
+
 LONGCTX_CASES = _build_cases()
 
-# Pure-strict: the WHOLE response (after leading whitespace) starts with
-# "Risk:". This is what the instruction literally asks for.
+_FENCE_RE = re.compile(r"```(?:json)?\s*\n?(.*?)```", re.DOTALL | re.IGNORECASE)
+_KV_RE = re.compile(
+    r'^\s*["\']?([A-Za-z0-9_.-]+)["\']?\s*[:=]\s*["\']?([^"\'\n,}]+)["\']?\s*,?\s*$'
+)
 _RISK_PREFIX_STRICT = re.compile(r"^\s*Risk\s*:\s*\S", re.IGNORECASE)
-# Lenient: "Risk:" appears at the start of some line in the response.
-# Thinking-mode models often emit a short transition phrase ("I have to
-# give the solution based on the thinking directly now.\n\nRisk: ...")
-# before their actual answer line. Such responses *do* contain a
-# sentence starting with "Risk:", just not at byte zero. Accepting the
-# lenient match keeps `graded_pass` informative on reasoning models
-# while ``strict_pass`` preserves the literal-prefix metric for
-# regression detection.
 _RISK_LINE_LENIENT = re.compile(r"^\s*Risk\s*:\s*\S", re.IGNORECASE | re.MULTILINE)
 
 
-def grade_longctx(prompt: str, completion: str) -> dict[str, Any]:
-    """Pass if the model's reply contains a sentence starting with ``Risk:``.
+def _extract_mapping(content: str) -> tuple[dict[str, str], bool]:
+    """Parse JSON object (or ``key: value`` fallback) from model text.
 
-    Strict mode (literal prefix at offset zero) is also recorded so the
-    snapshot can quantify how much the model preambled before complying
-    with the format instruction.
+    Returns ``(mapping, used_json)``.
     """
+    text = (content or "").strip()
+    if not text:
+        return {}, False
+
+    candidates = [text]
+    m = _FENCE_RE.search(text)
+    if m:
+        candidates.insert(0, m.group(1).strip())
+
+    # Also try the outermost {...} slice in case the model added preamble prose.
+    brace_start = text.find("{")
+    brace_end = text.rfind("}")
+    if brace_start != -1 and brace_end > brace_start:
+        candidates.append(text[brace_start : brace_end + 1])
+
+    for cand in candidates:
+        try:
+            obj = json.loads(cand)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            return {str(k): str(v) for k, v in obj.items() if v is not None}, True
+
+    # Fallback: line-by-line key: value / key=value pairs.
+    parsed: dict[str, str] = {}
+    for line in text.splitlines():
+        kv = _KV_RE.match(line)
+        if kv:
+            parsed[kv.group(1).strip()] = kv.group(2).strip()
+    return parsed, False
+
+
+def grade_longctx(
+    prompt: str,
+    completion: str,
+    *,
+    expected_facts: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Grade structured needle/fact recall (or legacy ``Risk:`` if no facts passed)."""
+    if expected_facts:
+        text = completion or ""
+        extracted, used_json = _extract_mapping(text)
+        extracted_ci = {k.strip().lower(): v.strip() for k, v in extracted.items()}
+
+        total = len(expected_facts)
+        matched = 0
+        keys_present = 0
+        for key, expected_val in expected_facts.items():
+            actual = extracted.get(key)
+            if actual is None:
+                actual = extracted_ci.get(key.strip().lower())
+            if actual is not None:
+                keys_present += 1
+                if actual.strip().upper() == str(expected_val).strip().upper():
+                    matched += 1
+
+        all_matched = total > 0 and matched == total
+        format_pass = total > 0 and keys_present == total
+        hint = any(str(val).lower() in text.lower() for val in expected_facts.values())
+        if all_matched:
+            status = "passed"
+        elif matched > 0:
+            status = "partial"
+        else:
+            status = "failed"
+        return {
+            "graded_pass": all_matched,
+            "strict_pass": all_matched and used_json,
+            "format_pass": format_pass,
+            "semantic_pass": all_matched,
+            "semantic_hint": hint,
+            "matched_facts": matched,
+            "total_facts": total,
+            "recall": round(matched / total, 4) if total else 0.0,
+            "status": status,
+            "ok": all_matched,
+        }
+
+    # Legacy fallback when called directly without expected_facts.
     text = (completion or "").lstrip()
     nonempty = len(text.strip()) >= 8
     strict_match = bool(_RISK_PREFIX_STRICT.match(text))
@@ -146,9 +296,30 @@ def grade_longctx(prompt: str, completion: str) -> dict[str, Any]:
 
 
 def grade_longctx_case(case: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
-    """Wrap grade_longctx to match the fizbench.cli runner shape."""
+    """Wrap ``grade_longctx`` to match the ``fizbench.cli`` runner shape."""
     completion = row.get("content") or ""
-    g = grade_longctx(case["prompt"], completion)
+    expected_facts = case.get("expected_facts")
+    g = grade_longctx(
+        case["prompt"],
+        completion,
+        expected_facts=expected_facts if isinstance(expected_facts, dict) else None,
+    )
+    if isinstance(expected_facts, dict) and expected_facts:
+        matched = g["matched_facts"]
+        total = g["total_facts"]
+        given = f"{matched}/{total}" if g["format_pass"] or matched > 0 else "parse_fail"
+        return {
+            "pass": g["graded_pass"],
+            "given": given,
+            "correct": f"{total}/{total}",
+            "status": g["status"],
+            "format_pass": g["format_pass"],
+            "strict_pass": g["strict_pass"],
+            "semantic_hint": g["semantic_hint"],
+            "recall": g["recall"],
+            "matched_facts": matched,
+            "total_facts": total,
+        }
     return {
         "pass": g["graded_pass"],
         "given": "risk_prefix_ok" if g["format_pass"] else "risk_prefix_missing",

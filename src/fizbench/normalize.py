@@ -224,6 +224,7 @@ def _infer_area(raw: dict[str, Any], source_path: Path | None) -> str:
         if stem in {
             "ds4-eval",
             "code",
+            "code-exec",
             "longctx",
             "agent",
             "agent_recorded",

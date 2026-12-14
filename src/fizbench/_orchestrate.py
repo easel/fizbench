@@ -49,18 +49,19 @@ def _run_forge_area_to_dir(
     timeout: int,
     max_tokens: int | None,
     questions: int | None,
+    transport: str = "auto",
 ) -> dict[str, Any] | None:
     """Drive the forge area + write ``<out_root>/forge.json``.
 
     Returns the per-area summary row (the dict appended to
     ``summary_areas``) or ``None`` if the forge runner raised
-    ``SystemExit`` (e.g. no anthropic SDK installed).
+    ``SystemExit`` (e.g. ``transport="anthropic"`` without SDK).
     """
     from fizbench.areas.forge import run_forge_area
 
     max_tokens_forge = max_tokens if max_tokens is not None else 4096
     print(
-        f"\n[fizbench] === area=forge max_tokens={max_tokens_forge} ===",
+        f"\n[fizbench] === area=forge max_tokens={max_tokens_forge} transport={transport} ===",
         flush=True,
     )
     try:
@@ -71,6 +72,7 @@ def _run_forge_area_to_dir(
             timeout_s=timeout,
             auth_header=auth_header,
             questions=questions,
+            transport=transport,
         )
     except SystemExit as exc:
         print(f"[fizbench] forge: {exc}", file=sys.stderr, flush=True)
@@ -213,6 +215,7 @@ def _run_standard_area_to_dir(
     server_honors_api_flags: bool,
     stream: bool = False,
     thinking_style: str = "auto",
+    longctx_tier: str = "full",
     reasoning_effort: str = "high",
     thinking_budget_tokens: int | None = None,
     client_thinking_budget: int | None = None,
@@ -226,7 +229,12 @@ def _run_standard_area_to_dir(
     the fail-fast guard tripped on the first case (server unreachable).
     """
     cfg = AREAS[area]
-    cases = cfg["load"]()
+    if area == "longctx":
+        from fizbench.areas import longctx as _longctx
+
+        cases = _longctx.load_longctx_cases(tier=longctx_tier)
+    else:
+        cases = cfg["load"]()
     cases = select_cases(cases, questions=questions)
     chosen_max_tokens = max_tokens if max_tokens is not None else cfg["default_max_tokens"]
     chosen_think = think if think is not None else cfg["default_thinking"]
@@ -476,6 +484,7 @@ def _run_sweep(args) -> int:
                 timeout=args.timeout,
                 max_tokens=args.max_tokens,
                 questions=args.questions,
+                transport=getattr(args, "forge_transport", "auto"),
             )
             if row is not None:
                 summary_areas.append(row)
@@ -515,6 +524,7 @@ def _run_sweep(args) -> int:
             server_honors_api_flags=getattr(args, "server_honors_api_flags", False),
             stream=getattr(args, "stream", False),
             thinking_style=getattr(args, "thinking_style", "auto"),
+            longctx_tier=getattr(args, "longctx_tier", "full"),
             reasoning_effort=getattr(args, "reasoning_effort", "high"),
             thinking_budget_tokens=getattr(args, "thinking_budget_tokens", None),
             client_thinking_budget=getattr(args, "client_thinking_budget", None),

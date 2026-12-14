@@ -201,20 +201,25 @@ def _run_areas(
     server_honors_api_flags: bool,
     stream: bool = False,
     thinking_style: str = "auto",
+    longctx_tier: str = "full",
+    forge_transport: str = "auto",
 ) -> tuple[list[dict[str, Any]], bool]:
     """Iterate ``(area, n_cap)`` tuples, returning ``(summary_areas, aborted)``."""
     summary_areas: list[dict[str, Any]] = []
     for area, n_cap in level_tuples:
         if area == "forge":
-            row = _run_forge_area_to_dir(
-                out_root=out_root,
-                url=url,
-                model=model,
-                auth_header=auth_header,
-                timeout=timeout,
-                max_tokens=max_tokens,
-                questions=n_cap,
-            )
+            forge_kwargs: dict[str, Any] = {
+                "out_root": out_root,
+                "url": url,
+                "model": model,
+                "auth_header": auth_header,
+                "timeout": timeout,
+                "max_tokens": max_tokens,
+                "questions": n_cap,
+            }
+            if forge_transport != "auto":
+                forge_kwargs["transport"] = forge_transport
+            row = _run_forge_area_to_dir(**forge_kwargs)
             if row is not None:
                 summary_areas.append(row)
             continue
@@ -232,24 +237,26 @@ def _run_areas(
             sampling["top_p"] = top_p
         if top_k is not None:
             sampling["top_k"] = top_k
-        row, aborted = _run_standard_area_to_dir(
-            area,
-            out_root=out_root,
-            url=url,
-            model=model,
-            auth_header=auth_header,
-            timeout=timeout,
-            max_tokens=max_tokens,
-            think=think,
-            sampling=sampling,
-            sampling_source="snapshot-cli" if sampling else "none",
-            questions=n_cap,
-            no_fail_fast=no_fail_fast,
-            prompt_thinking_control=prompt_thinking_control,
-            server_honors_api_flags=server_honors_api_flags,
-            stream=stream,
-            thinking_style=thinking_style,
-        )
+        std_kwargs: dict[str, Any] = {
+            "out_root": out_root,
+            "url": url,
+            "model": model,
+            "auth_header": auth_header,
+            "timeout": timeout,
+            "max_tokens": max_tokens,
+            "think": think,
+            "sampling": sampling,
+            "sampling_source": "snapshot-cli" if sampling else "none",
+            "questions": n_cap,
+            "no_fail_fast": no_fail_fast,
+            "prompt_thinking_control": prompt_thinking_control,
+            "server_honors_api_flags": server_honors_api_flags,
+            "stream": stream,
+            "thinking_style": thinking_style,
+        }
+        if longctx_tier != "full":
+            std_kwargs["longctx_tier"] = longctx_tier
+        row, aborted = _run_standard_area_to_dir(area, **std_kwargs)
         if aborted:
             return summary_areas, True
         if row is not None:
@@ -371,6 +378,18 @@ def main(argv: list[str] | None = None) -> int:
         choices=["auto", "openai", "anthropic", "qwen", "off"],
         default="auto",
         help="Provider-specific thinking parameter shape (default: auto).",
+    )
+    ap.add_argument(
+        "--longctx-tier",
+        choices=["quick", "full"],
+        default="full",
+        help="Long-context tier subset ('quick' for 32k/64k, 'full' for 32k-256k).",
+    )
+    ap.add_argument(
+        "--forge-transport",
+        choices=["auto", "openai", "anthropic"],
+        default="auto",
+        help="Transport for forge scenarios ('auto', 'openai', or 'anthropic').",
     )
     ap.add_argument(
         "--baselines",
@@ -526,6 +545,8 @@ def main(argv: list[str] | None = None) -> int:
             server_honors_api_flags=server_honors,
             stream=ns.stream,
             thinking_style=ns.thinking_style,
+            longctx_tier=ns.longctx_tier,
+            forge_transport=ns.forge_transport,
         )
         # Inject the host block into every per-area JSON so individual
         # files self-describe after being moved out of the snapshot dir

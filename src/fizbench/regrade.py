@@ -67,6 +67,7 @@ _AREAS = {
         truthfulqa_mc1.load_truthfulqa_mc1_cases(),
     ),
     "code": (humaneval, humaneval.grade_humaneval_case, humaneval.load_humaneval_cases()),
+    "code-exec": (humaneval, humaneval.grade_humaneval_case, humaneval.load_humaneval_cases()),
     "longctx": (longctx, longctx.grade_longctx_case, longctx.LONGCTX_CASES),
     "agent": (agent, agent.grade_agent_case, agent.load_agent_cases()),
     # ``agent_recorded`` (new default, multi-turn replay + LLM judge) is
@@ -246,6 +247,7 @@ def _resolve_inputs(args: argparse.Namespace) -> list[Path]:
     sweep_area_files = {
         "ds4-eval.json",
         "code.json",
+        "code-exec.json",
         "longctx.json",
         "agent.json",
         "agent_recorded.json",

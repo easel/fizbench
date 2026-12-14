@@ -15,6 +15,7 @@ ddx:
 # Feature Specification: FEAT-007 — Hard Discriminating Endpoint Graders (Slice 1B)
 
 **Feature ID**: FEAT-007  
+**Status**: Built (Phase 1B)  
 **Priority**: P0 (Phase 1B)  
 **Owner**: maintainers  
 **Covered PRD Subsystem(s)**: Hard Evaluation Areas (Phases 1B–2)  

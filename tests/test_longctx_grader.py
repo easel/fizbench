@@ -83,3 +83,78 @@ def test_grade_longctx_case_strict_pass_when_no_preamble() -> None:
     )
     assert out["strict_pass"] is True
     assert out["pass"] is True
+
+
+def test_needle_case_32k_to_256k_tiers_and_quick_subset() -> None:
+    """LONGCTX_CASES covers 32k/64k/128k/256k tiers and quick subset."""
+    from fizbench.areas.longctx import (
+        FRONTIER_TARGETS,
+        LONGCTX_CASES,
+        QUICK_TARGETS,
+        load_longctx_cases,
+    )
+
+    assert FRONTIER_TARGETS == [32768, 65536, 131072, 262144]
+    assert QUICK_TARGETS == [32768, 65536]
+    assert {c["target_tokens"] for c in LONGCTX_CASES} == set(FRONTIER_TARGETS)
+    quick = load_longctx_cases(tier="quick")
+    assert {c["target_tokens"] for c in quick} == set(QUICK_TARGETS)
+    for c in LONGCTX_CASES:
+        for k, val in c["expected_facts"].items():
+            assert f"{k}={val}" in c["prompt"]
+
+
+def test_structured_needle_recall_pass_partial_and_decoy_fail() -> None:
+    """Compact deterministic multi-depth needle case grades exact JSON and partial recall."""
+    from fizbench.areas.longctx import build_needle_case
+
+    case = build_needle_case(
+        case_id="compact-multi",
+        target_tokens=512,
+        facts=[
+            ("alpha_code", "FALCON-111", "svc-a", 0.15),
+            ("beta_code", "OSPREY-222", "svc-b", 0.50),
+            ("gamma_code", "KESTREL-333", "svc-c", 0.85),
+        ],
+    )
+    assert "[verified-fact] service=svc-a alpha_code=FALCON-111" in case["prompt"]
+    assert "[verified-fact] service=svc-b beta_code=OSPREY-222" in case["prompt"]
+    assert "[verified-fact] service=svc-c gamma_code=KESTREL-333" in case["prompt"]
+
+    # 1. Exact JSON match -> pass & strict_pass
+    exact = '{"alpha_code": "FALCON-111", "beta_code": "OSPREY-222", "gamma_code": "KESTREL-333"}'
+    g_ok = grade_longctx_case(case, _row(exact))
+    assert g_ok["pass"] is True
+    assert g_ok["strict_pass"] is True
+    assert g_ok["recall"] == 1.0
+    assert g_ok["given"] == "3/3"
+
+    # 2. Fenced JSON with preamble -> pass True, strict_pass False
+    fenced = (
+        "Here are the extracted facts:\n```json\n"
+        '{"alpha_code": "FALCON-111", "beta_code": "OSPREY-222", "gamma_code": "KESTREL-333"}\n'
+        "```"
+    )
+    g_fenced = grade_longctx_case(case, _row(fenced))
+    assert g_fenced["pass"] is True
+    assert g_fenced["strict_pass"] is True  # _extract_mapping extracts fenced JSON cleanly
+
+    # 3. Key-value text fallback -> pass True, strict_pass False
+    kv_text = "alpha_code: FALCON-111\nbeta_code: OSPREY-222\ngamma_code: KESTREL-333\n"
+    g_kv = grade_longctx_case(case, _row(kv_text))
+    assert g_kv["pass"] is True
+    assert g_kv["strict_pass"] is False
+
+    # 4. Partial recall (2/3) -> fail with partial status
+    partial = '{"alpha_code": "FALCON-111", "beta_code": "DECOY-0000-IGNORE", "gamma_code": "KESTREL-333"}'
+    g_partial = grade_longctx_case(case, _row(partial))
+    assert g_partial["pass"] is False
+    assert g_partial["status"] == "partial"
+    assert g_partial["matched_facts"] == 2
+    assert g_partial["given"] == "2/3"
+
+    # 5. Completely wrong / unparseable -> fail
+    g_bad = grade_longctx_case(case, _row("I cannot find anything."))
+    assert g_bad["pass"] is False
+    assert g_bad["given"] == "parse_fail"
+    assert g_bad["recall"] == 0.0

@@ -242,10 +242,16 @@ AREAS = {
         "default_max_tokens": 2048,
         "default_thinking": False,
     },
+    "code-exec": {
+        "load": humaneval.load_humaneval_cases,
+        "grade": humaneval.grade_humaneval_case,
+        "default_max_tokens": 2048,
+        "default_thinking": False,
+    },
     "longctx": {
         "load": lambda: longctx.LONGCTX_CASES,
         "grade": longctx.grade_longctx_case,
-        "default_max_tokens": 256,
+        "default_max_tokens": 512,
         "default_thinking": False,
     },
     "agent": {
@@ -324,18 +330,13 @@ def _row_is_unreachable(row: dict) -> bool:
 
 
 def _forge_available() -> tuple[bool, str | None]:
-    """Probe whether the `[forge]` extra is installed without importing it eagerly.
+    """Probe whether the forge area is available.
 
-    Returns (available, reason) where reason is a short string the
-    sweep prints when forge is skipped. Lazy import keeps the default
-    install free of the anthropic dep.
+    The native OpenAI tool-calling transport works with stdlib only, so
+    forge is always available. Anthropic Messages transport remains optional
+    under ``fizbench[forge]``.
     """
-    try:
-        import anthropic  # noqa: F401
-
-        return True, None
-    except ImportError:
-        return False, "anthropic SDK not installed — `pip install 'fizbench[forge]'`"
+    return True, None
 
 
 def main() -> int:
@@ -551,6 +552,21 @@ def main() -> int:
         type=Path,
         default=None,
         help="Write the per-case rows as a JSON array to this path.",
+    )
+    ap.add_argument(
+        "--longctx-tier",
+        choices=["quick", "full"],
+        default="full",
+        help="Long-context tier subset: 'quick' (32k, 64k) or 'full' "
+        "(32k, 64k, 128k, 256k; default).",
+    )
+    ap.add_argument(
+        "--forge-transport",
+        choices=["auto", "openai", "anthropic"],
+        default="auto",
+        help="Transport for --areas forge: 'auto' (default: openai except "
+        "api.anthropic.com), 'openai' (stdlib /v1/chat/completions tool calls), "
+        "or 'anthropic' (optional fizbench[forge] SDK).",
     )
     ap.add_argument(
         "--no-fail-fast",
@@ -867,6 +883,7 @@ def main() -> int:
             tags=None,
             names=None,
             questions=args.questions,
+            transport=getattr(args, "forge_transport", "auto"),
         )
         for idx, r in enumerate(rows, start=1):
             verdict = "PASS" if r.get("pass") else "FAIL"
@@ -895,7 +912,10 @@ def main() -> int:
         return 0
 
     cfg = AREAS[args.area]
-    cases = cfg["load"]()
+    if args.area == "longctx":
+        cases = longctx.load_longctx_cases(tier=getattr(args, "longctx_tier", "full"))
+    else:
+        cases = cfg["load"]()
     sources = [s.strip() for s in args.sources.split(",")] if args.sources else None
     selected = select_cases(
         cases,

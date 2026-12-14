@@ -17,12 +17,13 @@ Governed product documentation for **`fizbench`** (`v0.3.0`, evolved from
 **Marker**: repo-root `.helix.yml` → flow `helix`, root `docs/helix/`.
 
 **Phase Status (Item 152)**:
-- **Phase 1A (current slice)**: HELIX genesis/evolution, `lucebench` -> `fizbench`
+- **Phase 1A (complete)**: HELIX genesis/evolution, `lucebench` -> `fizbench`
   (`v0.3.0`) rename + back-compat aliases, stdlib-only core (`dependencies = []`),
   `--stream` (non-streaming default), `cached_read_tokens` + `reasoning_tokens`
   capture, `--thinking-style` (`auto|openai|anthropic|qwen|off`).
-- **Phase 1B (next slice)**: `code-exec` real unit-test grader, `longctx`
-  32k–256k needle/fact grader, `forge` OpenAI tool-calling transport.
+- **Phase 1B (complete)**: `code-exec` real unit-test grader (replacing `ast.parse`),
+  `longctx` 32k–256k structured needle/fact recall grader (`--longctx-tier quick|full`),
+  `forge` stdlib OpenAI `/v1/chat/completions` tool-calling transport (`--forge-transport`).
 - **Phase 2**: `fizeau` `cmd/benchscore` / `fiz bench` agent-loop driver +
   12-field `result-schema.md` export.
 - **Phase 3–4**: Tiered quick/full profiles, budgets/resume, multi-axis

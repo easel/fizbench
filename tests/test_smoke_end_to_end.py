@@ -240,3 +240,69 @@ def test_no_fail_fast_keeps_going(tmp_path):
         assert data["n"] == 1
         assert data["pass"] == 0
         assert data["rows"][0]["error"]
+
+
+def test_phase1b_cli_areas_code_exec_longctx_quick_and_forge_openai(mock_openai_server, tmp_path):
+    """E2E CLI smoke for --areas code-exec, --areas longctx --longctx-tier quick, and --areas forge."""
+    url, _captured, _set = mock_openai_server
+
+    # 1. --areas code-exec runs isolated unit-test execution
+    out_code = tmp_path / "code_exec.json"
+    res_code = _run_cli_passthrough(
+        "--areas",
+        "code-exec",
+        "--base-url",
+        url,
+        "--model",
+        "mock-model",
+        "--questions",
+        "1",
+        "--json-out",
+        str(out_code),
+    )
+    assert res_code.returncode == 0, res_code.stderr
+    code_data = json.loads(out_code.read_text())
+    assert code_data["n"] == 1
+    assert code_data["rows"][0]["graded"]["correct"] == "unit-tests-pass"
+
+    # 2. --areas longctx --longctx-tier quick selects 32k/64k tier subset
+    out_lctx = tmp_path / "longctx.json"
+    res_lctx = _run_cli_passthrough(
+        "--areas",
+        "longctx",
+        "--longctx-tier",
+        "quick",
+        "--base-url",
+        url,
+        "--model",
+        "mock-model",
+        "--questions",
+        "1",
+        "--json-out",
+        str(out_lctx),
+    )
+    assert res_lctx.returncode == 0, res_lctx.stderr
+    lctx_data = json.loads(out_lctx.read_text())
+    assert lctx_data["rows"][0]["source"] == "longctx-32k"
+
+    # 3. --areas forge --forge-transport openai runs without anthropic SDK
+    out_forge = tmp_path / "forge.json"
+    res_forge = _run_cli_passthrough(
+        "--areas",
+        "forge",
+        "--forge-transport",
+        "openai",
+        "--base-url",
+        url,
+        "--model",
+        "mock-model",
+        "--questions",
+        "1",
+        "--json-out",
+        str(out_forge),
+    )
+    assert res_forge.returncode == 0, res_forge.stderr
+    forge_data = json.loads(out_forge.read_text())
+    assert forge_data["transport"] == "openai"
+    assert forge_data["n_scenarios"] == 1
+    assert len(forge_data["rows"]) == 1

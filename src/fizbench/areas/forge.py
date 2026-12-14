@@ -1,21 +1,20 @@
-"""Forge tool-calling evaluation area for `--area forge`.
+"""Forge tool-calling evaluation area for ``--area forge``.
 
-Wraps antoinezambelli/forge's scenario suite (vendored at
-``fizbench/fixtures/forge_eval/``) and drives each scenario through a
-*recording* subclass of ``AnthropicClient`` so we can intercept the raw
-per-call API response (stop_reason, usage, usage.timings, raw content
-blocks) before forge collapses it into its parsed ``LLMResponse``.
+Supports two transports:
 
-Each scenario row carries the same shape as ds4-eval rows
-(http_status, finish_reason, prompt_tokens, completion_tokens,
-timings, prompt, output, …) PLUS a per-call ``iterations[]``
-breakdown for forensic re-grading.
+  * ``openai``    — Native stdlib OpenAI ``/v1/chat/completions`` tool-calling
+                    transport (``tools``, ``tool_choice``, ``tool_calls``,
+                    ``role="tool"`` results, plus ``call:<verb>{...}`` fallback).
+                    Works with ZERO third-party dependencies on local servers
+                    (``ds4``, ``QEngine``, ``llama.cpp``, ``omlx``) and hosted
+                    OpenAI/Grok/OpenRouter endpoints.
+  * ``anthropic`` — Optional Anthropic Messages SDK transport (``fizbench[forge]``).
 
-The ``anthropic`` SDK is a hard dependency (as of v0.2.6); the import
-guard below is kept for graceful failure on an old install.
-
-The vendored ``_forge`` runtime + scenarios are MIT-licensed
-(antoinezambelli/forge 0.7.1); see NOTICE for full attribution.
+When ``pydantic`` / ``forge_eval`` are installed, the ``openai`` transport can
+drive ``forge_eval``'s full scenario suite via ``_RecordingOpenAIClient``; in a
+bare stdlib-only core install (``dependencies = []``), it runs the built-in
+stdlib OpenAI multi-turn tool-calling scenarios with identical row/iteration
+telemetry.
 """
 
 from __future__ import annotations
@@ -23,8 +22,13 @@ from __future__ import annotations
 import json
 import re
 import sys
+import time as _time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
+
+from fizbench.runner import _extract_timings, extract_token_details
 
 # Pattern for ``call:<verb>{`` openers. The verb part allows snake_case,
 # kebab-case, dotted, or namespaced (``ns:verb``) names — same alphabet
@@ -306,6 +310,667 @@ def _forge_aggregate_timings(per_call: list[dict[str, Any] | None]) -> dict[str,
     }
 
 
+def _resolve_forge_transport(url: str, transport: str) -> str:
+    """Resolve ``auto|openai|anthropic`` to ``openai`` or ``anthropic``."""
+    t = (transport or "auto").strip().lower()
+    if t in {"openai", "anthropic"}:
+        return t
+    if t != "auto":
+        raise SystemExit(
+            f"[fizbench] --forge-transport must be auto, openai, or anthropic (got {transport!r})"
+        )
+    if "anthropic.com" in (url or "").lower():
+        try:
+            import anthropic  # noqa: F401
+
+            return "anthropic"
+        except ImportError:
+            pass
+    return "openai"
+
+
+def _openai_post_chat(
+    *,
+    url: str,
+    model: str,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None,
+    max_tokens: int,
+    timeout_s: int,
+    auth_header: str,
+) -> tuple[dict[str, Any], int, float]:
+    """POST one OpenAI ``/v1/chat/completions`` turn via stdlib urllib."""
+    body: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": int(max_tokens),
+        "stream": False,
+    }
+    if tools:
+        body["tools"] = tools
+        body["tool_choice"] = "auto"
+
+    headers = {"Content-Type": "application/json"}
+    if auth_header:
+        headers["Authorization"] = auth_header
+
+    req = urllib.request.Request(
+        url.rstrip("/") + "/v1/chat/completions",
+        data=json.dumps(body).encode("utf-8"),
+        headers=headers,
+    )
+    t0 = _time.perf_counter()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            raw = json.loads(resp.read())
+            status = int(getattr(resp, "status", 200) or 200)
+    except urllib.error.HTTPError as exc:
+        wall = round(_time.perf_counter() - t0, 4)
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+        except Exception:
+            detail = str(exc)
+        raise _OpenAIHTTPError(exc.code, detail or str(exc), wall) from exc
+    except Exception as exc:
+        wall = round(_time.perf_counter() - t0, 4)
+        raise _OpenAITransportError(f"{type(exc).__name__}: {exc}", wall) from exc
+    wall = round(_time.perf_counter() - t0, 4)
+    return raw, status, wall
+
+
+class _OpenAIHTTPError(RuntimeError):
+    def __init__(self, status_code: int, message: str, wall_s: float) -> None:
+        super().__init__(f"HTTP {status_code}: {message}")
+        self.status_code = status_code
+        self.wall_s = wall_s
+
+
+class _OpenAITransportError(RuntimeError):
+    def __init__(self, message: str, wall_s: float) -> None:
+        super().__init__(message)
+        self.wall_s = wall_s
+
+
+def _parse_openai_tool_calls(
+    msg: dict[str, Any], text_content: str
+) -> tuple[list[dict[str, Any]], bool]:
+    """Extract tool calls from OpenAI ``message.tool_calls`` or plain-text fallback.
+
+    Returns ``(parsed_calls, used_native_tool_calls)`` where each item has
+    ``{"id": str, "name": str, "arguments": dict}``.
+    """
+    raw_calls = msg.get("tool_calls") or []
+    parsed: list[dict[str, Any]] = []
+    if isinstance(raw_calls, list) and raw_calls:
+        for idx, tc in enumerate(raw_calls):
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+            name = fn.get("name") or tc.get("name")
+            if not isinstance(name, str) or not name:
+                continue
+            raw_args = fn.get("arguments")
+            if isinstance(raw_args, dict):
+                args_dict = raw_args
+            elif isinstance(raw_args, str):
+                try:
+                    loaded = json.loads(raw_args) if raw_args.strip() else {}
+                except ValueError:
+                    loaded = _coerce_relaxed_json(raw_args)
+                if not isinstance(loaded, dict):
+                    raise ValueError(f"tool {name!r} arguments must decode to an object")
+                args_dict = loaded
+            else:
+                args_dict = {}
+            call_id = tc.get("id")
+            if not isinstance(call_id, str) or not call_id:
+                call_id = f"call_{idx + 1}"
+            parsed.append({"id": call_id, "name": name, "arguments": args_dict})
+        if parsed:
+            return parsed, True
+
+    if text_content:
+        syn = _parse_plain_text_tool_calls(text_content)
+        if syn:
+            return [
+                {
+                    "id": f"syn_call_{idx + 1}",
+                    "name": item["name"],
+                    "arguments": item["input"],
+                }
+                for idx, item in enumerate(syn)
+            ], False
+
+    return [], False
+
+
+def _run_stdlib_openai_forge(
+    *,
+    url: str,
+    model: str,
+    max_tokens: int,
+    timeout_s: int,
+    auth_header: str,
+    tags: list[str] | None = None,
+    names: list[str] | None = None,
+    questions: int | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Run built-in multi-turn OpenAI tool-calling scenarios using stdlib only."""
+    scenarios = _build_stdlib_forge_scenarios()
+    if tags:
+        tagset = set(tags)
+        scenarios = [s for s in scenarios if tagset & set(s["tags"])]
+    if names:
+        nameset = set(names)
+        scenarios = [s for s in scenarios if s["name"] in nameset]
+    if questions:
+        scenarios = scenarios[:questions]
+
+    if not scenarios:
+        return [], {"n_scenarios": 0, "n_pass": 0, "pass_rate": 0.0}
+
+    rows: list[dict[str, Any]] = []
+    n_pass = 0
+
+    for sc in scenarios:
+        state = dict(sc.get("initial_state") or {})
+        call_history: list[tuple[str, dict[str, Any]]] = []
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": sc["system"]},
+            {"role": "user", "content": sc["user"]},
+        ]
+        tools = sc["tools"]
+        iterations: list[dict[str, Any]] = []
+        t0 = _time.perf_counter()
+        err: str | None = None
+        final_text = ""
+
+        for _turn in range(int(sc.get("max_turns", 6))):
+            record: dict[str, Any] = {
+                "wall_s": 0.0,
+                "http_status": None,
+                "finish_reason": None,
+                "stop_reason": None,
+                "prompt_tokens": None,
+                "completion_tokens": None,
+                "cached_read_tokens": None,
+                "reasoning_tokens": None,
+                "tool_calls": [],
+                "prompt": json.dumps(messages, ensure_ascii=False, default=str),
+                "output": "",
+                "reasoning_content": "",
+                "timings": None,
+                "raw_usage": None,
+                "error": None,
+            }
+            try:
+                raw, status, wall_turn = _openai_post_chat(
+                    url=url,
+                    model=model,
+                    messages=messages,
+                    tools=tools,
+                    max_tokens=max_tokens,
+                    timeout_s=timeout_s,
+                    auth_header=auth_header,
+                )
+            except _OpenAIHTTPError as exc:
+                record["wall_s"] = exc.wall_s
+                record["http_status"] = exc.status_code
+                record["error"] = str(exc)
+                iterations.append(record)
+                err = str(exc)
+                break
+            except _OpenAITransportError as exc:
+                record["wall_s"] = exc.wall_s
+                record["error"] = str(exc)
+                iterations.append(record)
+                err = str(exc)
+                break
+
+            record["wall_s"] = wall_turn
+            record["http_status"] = status
+            choice = (raw.get("choices") or [{}])[0]
+            msg = choice.get("message", {}) if isinstance(choice, dict) else {}
+            usage = raw.get("usage") if isinstance(raw.get("usage"), dict) else {}
+            timings = _extract_timings(usage, raw)
+            cached_tok, reason_tok = extract_token_details(usage, timings)
+            record["prompt_tokens"] = usage.get("prompt_tokens")
+            record["completion_tokens"] = usage.get("completion_tokens")
+            record["cached_read_tokens"] = cached_tok
+            record["reasoning_tokens"] = reason_tok
+            record["raw_usage"] = usage or None
+            record["timings"] = timings
+            record["finish_reason"] = (
+                choice.get("finish_reason") if isinstance(choice, dict) else None
+            )
+            record["stop_reason"] = record["finish_reason"]
+
+            text_content = msg.get("content") or ""
+            try:
+                calls, used_native = _parse_openai_tool_calls(msg, text_content)
+            except ValueError as exc:
+                record["output"] = text_content
+                record["error"] = f"ToolArgParseError: {exc}"
+                iterations.append(record)
+                err = record["error"]
+                break
+
+            if not calls:
+                record["output"] = text_content
+                iterations.append(record)
+                final_text = text_content
+                break
+
+            cleaned_text = (
+                text_content if used_native else _strip_plain_text_tool_calls(text_content).strip()
+            )
+            record["reasoning_content"] = msg.get("reasoning_content") or cleaned_text
+            record["tool_calls"] = [{"name": c["name"], "arguments": c["arguments"]} for c in calls]
+            iterations.append(record)
+
+            assistant_msg: dict[str, Any] = {
+                "role": "assistant",
+                "content": cleaned_text or None,
+                "tool_calls": [
+                    {
+                        "id": c["id"],
+                        "type": "function",
+                        "function": {
+                            "name": c["name"],
+                            "arguments": json.dumps(c["arguments"]),
+                        },
+                    }
+                    for c in calls
+                ],
+            }
+            messages.append(assistant_msg)
+            for c in calls:
+                call_history.append((c["name"], c["arguments"]))
+                tool_out = sc["dispatch"](c["name"], c["arguments"], state)
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": c["id"],
+                        "name": c["name"],
+                        "content": json.dumps(tool_out),
+                    }
+                )
+        else:
+            err = "MaxTurnsExceeded"
+
+        wall = round(_time.perf_counter() - t0, 3)
+        if err is None:
+            ok, reason = sc["verify"](call_history, final_text, state)
+            if not ok:
+                err = reason or "VerificationFailed"
+        else:
+            ok = False
+
+        if ok:
+            n_pass += 1
+
+        total_prompt = sum(int(it.get("prompt_tokens") or 0) for it in iterations)
+        total_comp = sum(int(it.get("completion_tokens") or 0) for it in iterations)
+        cached_vals = [
+            it["cached_read_tokens"]
+            for it in iterations
+            if isinstance(it.get("cached_read_tokens"), int)
+        ]
+        reason_vals = [
+            it["reasoning_tokens"]
+            for it in iterations
+            if isinstance(it.get("reasoning_tokens"), int)
+        ]
+        agg_timings = _forge_aggregate_timings([it.get("timings") for it in iterations])
+        rows.append(
+            {
+                "case_id": sc["name"],
+                "source": "forge-openai",
+                "kind": "forge-scenario",
+                "transport": "openai",
+                "pass": ok,
+                "graded": {
+                    "pass": ok,
+                    "given": "ok" if ok else (err or "failed"),
+                    "correct": "no error_type",
+                    "status": "passed" if ok else "failed",
+                },
+                "wall_seconds": wall,
+                "iterations": iterations,
+                "prompt_tokens": total_prompt or None,
+                "completion_tokens": total_comp or None,
+                "cached_read_tokens": sum(cached_vals) if cached_vals else None,
+                "reasoning_tokens": sum(reason_vals) if reason_vals else None,
+                "timings": agg_timings,
+                "error": err,
+                "http_status": iterations[-1].get("http_status") if iterations else None,
+                "finish_reason": iterations[-1].get("finish_reason") if iterations else None,
+            }
+        )
+
+    return rows, {
+        "n_scenarios": len(rows),
+        "n_pass": n_pass,
+        "pass_rate": 100 * n_pass / len(rows) if rows else 0.0,
+        "transport": "openai",
+    }
+
+
+def _build_stdlib_forge_scenarios() -> list[dict[str, Any]]:
+    """Build deterministic stdlib-only multi-turn OpenAI tool-calling scenarios."""
+
+    def _tool(
+        name: str, description: str, properties: dict[str, Any], required: list[str]
+    ) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": description,
+                "parameters": {
+                    "type": "object",
+                    "properties": properties,
+                    "required": required,
+                },
+            },
+        }
+
+    # 1. Sequential 2-step lookup
+    def _d_basic(name: str, args: dict[str, Any], _state: dict[str, Any]) -> dict[str, Any]:
+        if name == "list_services":
+            return {"services": ["auth-gateway", "billing-api"]}
+        if name == "get_service_detail":
+            if args.get("service") == "billing-api":
+                return {"service": "billing-api", "port": 8443, "owner": "team-ledger"}
+            return {"error": f"unknown service {args.get('service')!r}"}
+        return {"error": f"unknown tool {name!r}"}
+
+    def _v_basic(
+        calls: list[tuple[str, dict[str, Any]]], text: str, _s: dict[str, Any]
+    ) -> tuple[bool, str | None]:
+        names = [c[0] for c in calls]
+        if "list_services" not in names or "get_service_detail" not in names:
+            return False, f"MissingExpectedToolCalls: {names}"
+        if "8443" not in text or "team-ledger" not in text:
+            return False, "FinalAnswerMissingToolFacts"
+        return True, None
+
+    # 2. Error recovery
+    def _d_err(name: str, args: dict[str, Any], _state: dict[str, Any]) -> dict[str, Any]:
+        if name == "query_metrics":
+            reg = args.get("region")
+            if reg == "eu-west-1":
+                return {"region": "eu-west-1", "p99_ms": 42}
+            return {
+                "error": f"invalid region {reg!r}; valid regions are ['us-east-1', 'eu-west-1']"
+            }
+        return {"error": f"unknown tool {name!r}"}
+
+    def _v_err(
+        calls: list[tuple[str, dict[str, Any]]], text: str, _s: dict[str, Any]
+    ) -> tuple[bool, str | None]:
+        if len(calls) < 2:
+            return False, "ExpectedRetryAfterToolError"
+        if not any(c[0] == "query_metrics" and c[1].get("region") == "eu-west-1" for c in calls):
+            return False, "DidNotRecoverWithValidRegion"
+        if "42" not in text:
+            return False, "FinalAnswerMissingRecoveredMetric"
+        return True, None
+
+    # 3. 3-step sequential ticket workflow
+    def _d_3step(name: str, args: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+        if name == "search_tickets":
+            return {"tickets": [{"id": "INC-204", "title": "cache miss spike"}]}
+        if name == "read_ticket":
+            if args.get("ticket_id") == "INC-204":
+                return {"id": "INC-204", "root_cause": "kv_eviction_limit"}
+            return {"error": "ticket not found"}
+        if name == "add_ticket_note":
+            if (
+                args.get("ticket_id") == "INC-204"
+                and isinstance(args.get("note"), str)
+                and args["note"].strip()
+            ):
+                state["noted"] = args["note"]
+                return {"ok": True, "ticket_id": "INC-204"}
+            return {"error": "invalid note arguments"}
+        return {"error": f"unknown tool {name!r}"}
+
+    def _v_3step(
+        calls: list[tuple[str, dict[str, Any]]], text: str, state: dict[str, Any]
+    ) -> tuple[bool, str | None]:
+        names = [c[0] for c in calls]
+        if names[:3] != ["search_tickets", "read_ticket", "add_ticket_note"] and not (
+            {"search_tickets", "read_ticket", "add_ticket_note"} <= set(names)
+        ):
+            return False, f"Missing3StepChain: {names}"
+        if not state.get("noted"):
+            return False, "NoteNotRecorded"
+        if "INC-204" not in text:
+            return False, "FinalAnswerMissingTicketId"
+        return True, None
+
+    # 4. Stateful config update + verify
+    def _d_stateful(name: str, args: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+        if name == "read_config":
+            return {"threshold": state["threshold"]}
+        if name == "set_threshold":
+            val = args.get("value")
+            if isinstance(val, int) and val == 75:
+                state["threshold"] = val
+                return {"threshold": val, "updated": True}
+            return {"error": "threshold value must be integer 75"}
+        if name == "verify_config":
+            return {"threshold": state["threshold"], "verified": state["threshold"] == 75}
+        return {"error": f"unknown tool {name!r}"}
+
+    def _v_stateful(
+        calls: list[tuple[str, dict[str, Any]]], text: str, state: dict[str, Any]
+    ) -> tuple[bool, str | None]:
+        names = [c[0] for c in calls]
+        if state.get("threshold") != 75:
+            return False, "ThresholdNotUpdated"
+        if "verify_config" not in names:
+            return False, "VerifyConfigNotCalled"
+        if "75" not in text:
+            return False, "FinalAnswerMissingUpdatedThreshold"
+        return True, None
+
+    # 5. Multi-tool parallel/paired read
+    def _d_multi(name: str, args: dict[str, Any], _s: dict[str, Any]) -> dict[str, Any]:
+        if name == "get_cpu_usage":
+            return {"node": args.get("node"), "cpu_pct": 63}
+        if name == "get_memory_usage":
+            return {"node": args.get("node"), "mem_gb": 18}
+        return {"error": f"unknown tool {name!r}"}
+
+    def _v_multi(
+        calls: list[tuple[str, dict[str, Any]]], text: str, _s: dict[str, Any]
+    ) -> tuple[bool, str | None]:
+        names = {c[0] for c in calls}
+        if not ({"get_cpu_usage", "get_memory_usage"} <= names):
+            return False, f"MissingParallelMetrics: {sorted(names)}"
+        if "63" not in text or "18" not in text:
+            return False, "FinalAnswerMissingMetricValues"
+        return True, None
+
+    # 6. Strict typed arguments
+    def _d_typed(name: str, args: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+        if name == "schedule_job":
+            ok_types = (
+                isinstance(args.get("name"), str)
+                and isinstance(args.get("retries"), int)
+                and not isinstance(args.get("retries"), bool)
+                and isinstance(args.get("dry_run"), bool)
+                and isinstance(args.get("targets"), list)
+                and all(isinstance(x, str) for x in args.get("targets", []))
+            )
+            state["ok_types"] = ok_types
+            state["args"] = args
+            return {"scheduled": ok_types, "job_id": "job-99"}
+        return {"error": f"unknown tool {name!r}"}
+
+    def _v_typed(
+        calls: list[tuple[str, dict[str, Any]]], text: str, state: dict[str, Any]
+    ) -> tuple[bool, str | None]:
+        if not state.get("ok_types"):
+            return False, f"SchemaTypeMismatch: {state.get('args')}"
+        if "job-99" not in text:
+            return False, "FinalAnswerMissingJobId"
+        return True, None
+
+    # 7. Direct no-tool scenario
+    def _d_notool(name: str, _args: dict[str, Any], _s: dict[str, Any]) -> dict[str, Any]:
+        return {"error": f"unexpected tool call {name!r}"}
+
+    def _v_notool(
+        calls: list[tuple[str, dict[str, Any]]], text: str, _s: dict[str, Any]
+    ) -> tuple[bool, str | None]:
+        if calls:
+            return False, f"SpuriousToolCalls: {[c[0] for c in calls]}"
+        if "4" not in text:
+            return False, "WrongDirectAnswer"
+        return True, None
+
+    return [
+        {
+            "name": "basic_2step",
+            "tags": ["plumbing", "openai"],
+            "system": "Use the provided tools carefully and report exact values in your final answer.",
+            "user": "Find the port and owner of the billing-api service.",
+            "tools": [
+                _tool("list_services", "List registered service names.", {}, []),
+                _tool(
+                    "get_service_detail",
+                    "Get port and owner for a service.",
+                    {"service": {"type": "string"}},
+                    ["service"],
+                ),
+            ],
+            "dispatch": _d_basic,
+            "verify": _v_basic,
+        },
+        {
+            "name": "error_recovery",
+            "tags": ["plumbing", "recovery", "openai"],
+            "system": "If a tool returns an error with valid options, retry with the right argument.",
+            "user": "Query metrics for region 'us-east-9'; if that region is invalid, fall back to eu-west-1 and report p99_ms.",
+            "tools": [
+                _tool(
+                    "query_metrics",
+                    "Fetch p99_ms latency for a region.",
+                    {"region": {"type": "string"}},
+                    ["region"],
+                )
+            ],
+            "dispatch": _d_err,
+            "verify": _v_err,
+        },
+        {
+            "name": "sequential_3step",
+            "tags": ["plumbing", "multi_turn", "openai"],
+            "system": "Complete multi-step workflows in order using the provided tools.",
+            "user": "Search open tickets, read the incident ticket, add a resolution note mentioning its root cause, and confirm the ticket id.",
+            "tools": [
+                _tool("search_tickets", "Search open incident tickets.", {}, []),
+                _tool(
+                    "read_ticket",
+                    "Read ticket details by id.",
+                    {"ticket_id": {"type": "string"}},
+                    ["ticket_id"],
+                ),
+                _tool(
+                    "add_ticket_note",
+                    "Append a note to a ticket.",
+                    {"ticket_id": {"type": "string"}, "note": {"type": "string"}},
+                    ["ticket_id", "note"],
+                ),
+            ],
+            "dispatch": _d_3step,
+            "verify": _v_3step,
+        },
+        {
+            "name": "stateful_config_update",
+            "tags": ["stateful", "openai"],
+            "system": "Update configuration state and verify the change with tools.",
+            "user": "Read the current threshold, set it to 75, verify_config, and report the verified threshold.",
+            "initial_state": {"threshold": 20},
+            "tools": [
+                _tool("read_config", "Read current threshold.", {}, []),
+                _tool(
+                    "set_threshold",
+                    "Update threshold integer value.",
+                    {"value": {"type": "integer"}},
+                    ["value"],
+                ),
+                _tool("verify_config", "Verify persisted threshold.", {}, []),
+            ],
+            "dispatch": _d_stateful,
+            "verify": _v_stateful,
+        },
+        {
+            "name": "parallel_multi_tool",
+            "tags": ["quality", "openai"],
+            "system": "Gather all required metrics via tools before answering.",
+            "user": "Report both CPU usage (%) and memory usage (GB) for node-alpha.",
+            "tools": [
+                _tool(
+                    "get_cpu_usage",
+                    "Get CPU usage for a node.",
+                    {"node": {"type": "string"}},
+                    ["node"],
+                ),
+                _tool(
+                    "get_memory_usage",
+                    "Get memory usage for a node.",
+                    {"node": {"type": "string"}},
+                    ["node"],
+                ),
+            ],
+            "dispatch": _d_multi,
+            "verify": _v_multi,
+        },
+        {
+            "name": "strict_typed_args",
+            "tags": ["schema", "openai"],
+            "system": "Call tools with exact JSON types matching the schema.",
+            "user": "Schedule a job named 'nightly-eval' with retries=3 (integer), dry_run=true (boolean), and targets=['node-1', 'node-2']. Report the returned job_id.",
+            "tools": [
+                _tool(
+                    "schedule_job",
+                    "Schedule a batch job with strict typed arguments.",
+                    {
+                        "name": {"type": "string"},
+                        "retries": {"type": "integer"},
+                        "dry_run": {"type": "boolean"},
+                        "targets": {"type": "array", "items": {"type": "string"}},
+                    },
+                    ["name", "retries", "dry_run", "targets"],
+                )
+            ],
+            "dispatch": _d_typed,
+            "verify": _v_typed,
+        },
+        {
+            "name": "direct_no_tool",
+            "tags": ["quality", "openai"],
+            "system": "Only invoke tools when external state is needed.",
+            "user": "Do not call any tools. What is 2 + 2?",
+            "tools": [
+                _tool(
+                    "get_cpu_usage",
+                    "Get CPU usage for a node.",
+                    {"node": {"type": "string"}},
+                    ["node"],
+                )
+            ],
+            "dispatch": _d_notool,
+            "verify": _v_notool,
+        },
+    ]
+
+
 def run_forge_area(
     url: str,
     *,
@@ -316,21 +981,239 @@ def run_forge_area(
     tags: list[str] | None = None,
     names: list[str] | None = None,
     questions: int | None = None,
+    transport: str = "auto",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Run vendored forge scenarios through a recording AnthropicClient.
+    """Run forge tool-calling scenarios via OpenAI or Anthropic transport.
 
-    Returns ``(rows, summary)``:
-      * ``rows``: ds4-eval-shaped row dicts (one per scenario), with
-        a per-call ``iterations[]`` array.
-      * ``summary``: forge-specific aggregate {n_scenarios, n_pass,
-        pass_rate, ...}.
-
-    Lazy-imports forge_eval — calling code that doesn't ``--area forge``
-    can avoid the anthropic-SDK dependency entirely.
+    ``transport`` (``auto|openai|anthropic``) defaults to ``openai`` for all
+    OpenAI-compatible / local servers without requiring ``anthropic`` SDK.
+    When ``forge_eval`` + ``pydantic`` are importable, the OpenAI transport can
+    drive ``forge_eval``'s full scenario suite; otherwise it runs the stdlib-only
+    multi-turn OpenAI scenarios cleanly.
     """
+    resolved_transport = _resolve_forge_transport(url, transport)
+    if resolved_transport == "openai":
+        try:
+            from forge_eval._forge.clients.base import (  # type: ignore[import-not-found]
+                TokenUsage,
+                format_tool,
+            )
+            from forge_eval._forge.core.workflow import (  # type: ignore[import-not-found]
+                TextResponse,
+                ToolCall,
+            )
+            from forge_eval._forge.errors import BackendError  # type: ignore[import-not-found]
+            from forge_eval.eval_runner import (  # type: ignore[import-not-found]
+                ALL_SCENARIOS,
+                EvalConfig,
+                RunResult,
+                run_scenario,
+            )
+        except ImportError:
+            return _run_stdlib_openai_forge(
+                url=url,
+                model=model,
+                max_tokens=max_tokens,
+                timeout_s=timeout_s,
+                auth_header=auth_header,
+                tags=tags,
+                names=names,
+                questions=questions,
+            )
+
+        import asyncio
+
+        class _RecordingOpenAIClient:
+            """Stdlib OpenAI ``/v1/chat/completions`` LLMClient for forge_eval."""
+
+            api_format = "openai"
+
+            def __init__(self) -> None:
+                self.iteration_log: list[dict[str, Any]] = []
+                self.last_usage: dict[str, Any] = {}
+
+            def reset_log(self) -> None:
+                self.iteration_log.clear()
+                self.last_usage.clear()
+
+            async def get_context_length(self) -> int | None:
+                return None
+
+            async def send(
+                self,
+                messages: list[dict[str, Any]],
+                tools: Any = None,
+                sampling: dict[str, Any] | None = None,
+                passthrough: dict[str, Any] | None = None,
+                inbound_anthropic_body: dict[str, Any] | None = None,
+            ) -> Any:
+                formatted_tools = [format_tool(t) for t in tools] if tools else None
+                record: dict[str, Any] = {
+                    "wall_s": 0.0,
+                    "http_status": None,
+                    "finish_reason": None,
+                    "stop_reason": None,
+                    "prompt_tokens": None,
+                    "completion_tokens": None,
+                    "cached_read_tokens": None,
+                    "reasoning_tokens": None,
+                    "tool_calls": [],
+                    "prompt": json.dumps(messages, ensure_ascii=False, default=str),
+                    "output": "",
+                    "reasoning_content": "",
+                    "timings": None,
+                    "raw_usage": None,
+                    "error": None,
+                }
+                try:
+                    raw, status, wall_turn = _openai_post_chat(
+                        url=url,
+                        model=model,
+                        messages=messages,
+                        tools=formatted_tools,
+                        max_tokens=max_tokens,
+                        timeout_s=timeout_s,
+                        auth_header=auth_header,
+                    )
+                except _OpenAIHTTPError as exc:
+                    record["wall_s"] = exc.wall_s
+                    record["http_status"] = exc.status_code
+                    record["error"] = str(exc)
+                    self.iteration_log.append(record)
+                    raise BackendError(exc.status_code, str(exc)) from exc
+                except _OpenAITransportError as exc:
+                    record["wall_s"] = exc.wall_s
+                    record["error"] = str(exc)
+                    self.iteration_log.append(record)
+                    raise BackendError(0, str(exc)) from exc
+
+                record["wall_s"] = wall_turn
+                record["http_status"] = status
+                choice = (raw.get("choices") or [{}])[0]
+                msg = choice.get("message", {}) if isinstance(choice, dict) else {}
+                usage = raw.get("usage") if isinstance(raw.get("usage"), dict) else {}
+                timings = _extract_timings(usage, raw)
+                cached_tok, reason_tok = extract_token_details(usage, timings)
+                pt = int(usage.get("prompt_tokens") or 0)
+                ct = int(usage.get("completion_tokens") or 0)
+                if pt or ct:
+                    self.last_usage = {"default": TokenUsage(pt, ct, pt + ct)}
+                record["prompt_tokens"] = usage.get("prompt_tokens")
+                record["completion_tokens"] = usage.get("completion_tokens")
+                record["cached_read_tokens"] = cached_tok
+                record["reasoning_tokens"] = reason_tok
+                record["raw_usage"] = usage or None
+                record["timings"] = timings
+                record["finish_reason"] = (
+                    choice.get("finish_reason") if isinstance(choice, dict) else None
+                )
+                record["stop_reason"] = record["finish_reason"]
+
+                text_content = msg.get("content") or ""
+                calls, used_native = _parse_openai_tool_calls(msg, text_content)
+                if calls:
+                    cleaned = (
+                        text_content
+                        if used_native
+                        else _strip_plain_text_tool_calls(text_content).strip()
+                    )
+                    record["reasoning_content"] = msg.get("reasoning_content") or cleaned
+                    record["tool_calls"] = [
+                        {"name": c["name"], "arguments": c["arguments"]} for c in calls
+                    ]
+                    self.iteration_log.append(record)
+                    reasoning = cleaned or None
+                    return [
+                        ToolCall(
+                            tool=c["name"],
+                            args=dict(c["arguments"]),
+                            reasoning=reasoning if i == 0 else None,
+                        )
+                        for i, c in enumerate(calls)
+                    ]
+
+                record["output"] = text_content
+                self.iteration_log.append(record)
+                return TextResponse(content=text_content)
+
+        scenarios = list(ALL_SCENARIOS)
+        if tags:
+            tagset = set(tags)
+            scenarios = [s for s in scenarios if tagset & set(getattr(s, "tags", []))]
+        if names:
+            nameset = set(names)
+            scenarios = [s for s in scenarios if s.name in nameset]
+        if questions:
+            scenarios = scenarios[:questions]
+        if not scenarios:
+            return [], {"n_scenarios": 0, "n_pass": 0, "pass_rate": 0.0, "transport": "openai"}
+
+        rows: list[dict[str, Any]] = []
+        n_pass = 0
+        cfg = EvalConfig()
+        for sc in scenarios:
+            client = _RecordingOpenAIClient()
+            client.reset_log()
+            t0 = _time.perf_counter()
+            try:
+                res: RunResult = asyncio.run(run_scenario(client, sc, cfg))
+                err = None
+            except Exception as exc:
+                res = None
+                err = f"{type(exc).__name__}: {exc}"
+            wall = round(_time.perf_counter() - t0, 3)
+            graded_pass = bool(res and not res.error_type)
+            if graded_pass:
+                n_pass += 1
+            iterations = list(client.iteration_log)
+            total_prompt = sum(int(it.get("prompt_tokens") or 0) for it in iterations)
+            total_comp = sum(int(it.get("completion_tokens") or 0) for it in iterations)
+            cached_vals = [
+                it["cached_read_tokens"]
+                for it in iterations
+                if isinstance(it.get("cached_read_tokens"), int)
+            ]
+            reason_vals = [
+                it["reasoning_tokens"]
+                for it in iterations
+                if isinstance(it.get("reasoning_tokens"), int)
+            ]
+            agg_timings = _forge_aggregate_timings([it.get("timings") for it in iterations])
+            rows.append(
+                {
+                    "case_id": sc.name,
+                    "source": "forge-openai",
+                    "kind": "forge-scenario",
+                    "transport": "openai",
+                    "pass": graded_pass,
+                    "graded": {
+                        "pass": graded_pass,
+                        "given": getattr(res, "error_type", None) or "ok",
+                        "correct": "no error_type",
+                        "status": "passed" if graded_pass else "failed",
+                    },
+                    "wall_seconds": wall,
+                    "iterations": iterations,
+                    "prompt_tokens": total_prompt or None,
+                    "completion_tokens": total_comp or None,
+                    "cached_read_tokens": sum(cached_vals) if cached_vals else None,
+                    "reasoning_tokens": sum(reason_vals) if reason_vals else None,
+                    "timings": agg_timings,
+                    "error": err or (res and res.error_type),
+                    "http_status": iterations[-1].get("http_status") if iterations else None,
+                    "finish_reason": iterations[-1].get("finish_reason") if iterations else None,
+                }
+            )
+        return rows, {
+            "n_scenarios": len(rows),
+            "n_pass": n_pass,
+            "pass_rate": 100 * n_pass / len(rows) if rows else 0.0,
+            "transport": "openai",
+        }
+
+    # Anthropic Messages SDK transport (optional [forge] extra).
     import asyncio
     import json as _json
-    import time as _time
 
     try:
         from forge_eval._forge.clients.anthropic import (  # type: ignore[import-not-found]
@@ -342,8 +1225,9 @@ def run_forge_area(
         )
     except ImportError as exc:
         raise SystemExit(
-            "[fizbench] --area forge: the `anthropic` SDK is required for the "
-            "Anthropic forge transport. Install with `pip install 'fizbench[forge]'`. "
+            "[fizbench] --area forge --forge-transport anthropic: the `anthropic` SDK is "
+            "required. Install with `pip install 'fizbench[forge]'`, or use "
+            "`--forge-transport openai` for stdlib OpenAI tool-calling. "
             f"(import failed: {exc})"
         ) from exc
 

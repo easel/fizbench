@@ -33,11 +33,13 @@ def test_ds4_eval_cases_have_required_fields():
 
 def test_humaneval_cases_load():
     cases = humaneval.load_humaneval_cases()
-    assert len(cases) >= 5, f"expected at least 5 HumanEval cases, got {len(cases)}"
+    assert len(cases) >= 10, f"expected >=10 HumanEval + code-exec cases, got {len(cases)}"
     for c in cases:
         assert c["area"] == "code"
-        assert c["kind"] == "code-completion"
+        assert c["kind"] in {"code-completion", "code-exec"}
         assert "prompt" in c
+        assert c.get("entry_point")
+        assert c.get("test")
 
 
 def test_grade_ds4_choice_pass():
@@ -91,28 +93,55 @@ def test_grade_ds4_integer_unmarked_permissive():
 
 
 def test_grade_humaneval_pass():
-    case = {"id": "x", "area": "code", "kind": "code-completion", "prompt": "def add(a, b):\n    "}
+    case = {
+        "id": "x",
+        "area": "code",
+        "kind": "code-completion",
+        "entry_point": "add",
+        "prompt": "def add(a, b):\n    ",
+        "test": "def check(fn):\n    assert fn(2, 3) == 5\n    assert fn(-1, 1) == 0\n",
+    }
     row = {"content": "return a + b\n"}
     g = humaneval.grade_humaneval_case(case, row)
     assert g["pass"] is True
-    assert g["given"] == "parse_ok"
+    assert g["given"] == "tests_passed"
 
 
 def test_grade_humaneval_fail():
-    case = {"id": "x", "area": "code", "kind": "code-completion", "prompt": "def add(a, b):\n    "}
-    row = {"content": "this is not python @@"}
-    g = humaneval.grade_humaneval_case(case, row)
+    case = {
+        "id": "x",
+        "area": "code",
+        "kind": "code-completion",
+        "entry_point": "add",
+        "prompt": "def add(a, b):\n    ",
+        "test": "def check(fn):\n    assert fn(2, 3) == 5\n",
+    }
+    # Syntactically valid but wrong implementation MUST fail unit tests.
+    row_wrong = {"content": "return a - b\n"}
+    g_wrong = humaneval.grade_humaneval_case(case, row_wrong)
+    assert g_wrong["pass"] is False
+    assert g_wrong["format_pass"] is True
+    assert g_wrong["status"] == "wrong_answer"
+
+    row_bad = {"content": "this is not python @@"}
+    g = humaneval.grade_humaneval_case(case, row_bad)
     assert g["pass"] is False
+    assert g["status"] == "syntax_error"
 
 
 def test_longctx_cases_load():
     from fizbench.areas import longctx
 
-    assert len(longctx.LONGCTX_CASES) >= 5
+    assert len(longctx.LONGCTX_CASES) == 8
+    targets = {c["target_tokens"] for c in longctx.LONGCTX_CASES}
+    assert targets == {32768, 65536, 131072, 262144}
     for c in longctx.LONGCTX_CASES:
         assert c["kind"] == "longctx-frontier"
         assert "prompt" in c
-        assert "target_tokens" in c
+        assert isinstance(c.get("expected_facts"), dict) and c["expected_facts"]
+
+    quick = longctx.load_longctx_cases(tier="quick")
+    assert {c["target_tokens"] for c in quick} == {32768, 65536}
 
 
 def test_agent_cases_load():
@@ -130,19 +159,33 @@ def test_agent_cases_load():
 def test_grade_longctx_pass():
     from fizbench.areas import longctx
 
-    case = {"id": "x", "kind": "longctx-frontier", "prompt": "irrelevant", "target_tokens": 2048}
-    row = {"content": "Risk: the haystack contains nothing actionable."}
+    case = {
+        "id": "x",
+        "kind": "longctx-frontier",
+        "prompt": "irrelevant",
+        "target_tokens": 32768,
+        "expected_facts": {"rotation_code": "KESTREL-7492-NORTH"},
+    }
+    row = {"content": '{"rotation_code": "KESTREL-7492-NORTH"}'}
     g = longctx.grade_longctx_case(case, row)
     assert g["pass"] is True
+    assert g["recall"] == 1.0
 
 
 def test_grade_longctx_fail():
     from fizbench.areas import longctx
 
-    case = {"id": "x", "kind": "longctx-frontier", "prompt": "irrelevant", "target_tokens": 2048}
-    row = {"content": "I think the risk is..."}  # missing "Risk:" prefix
+    case = {
+        "id": "x",
+        "kind": "longctx-frontier",
+        "prompt": "irrelevant",
+        "target_tokens": 32768,
+        "expected_facts": {"rotation_code": "KESTREL-7492-NORTH"},
+    }
+    row = {"content": '{"rotation_code": "DECOY-0000-IGNORE"}'}
     g = longctx.grade_longctx_case(case, row)
     assert g["pass"] is False
+    assert g["recall"] == 0.0
 
 
 def test_grade_agent_codeblock_pass():

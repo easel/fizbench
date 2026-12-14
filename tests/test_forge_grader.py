@@ -182,3 +182,167 @@ def test_underscore_prefix_among_back_to_back_calls():
     calls = _parse_plain_text_tool_calls(text)
     names = [c["name"] for c in calls]
     assert names == ["foo", "bar", "baz"]
+
+
+def test_forge_openai_transport_multi_turn_mock_server(mock_openai_server):
+    """Stdlib OpenAI tool-calling transport drives multi-turn tool loops without anthropic SDK."""
+    import json
+
+    from fizbench.areas.forge import run_forge_area
+
+    url, captured, set_response = mock_openai_server
+
+    def scripted_tool_server(body: dict) -> dict:
+        msgs = body.get("messages") or []
+        tool_names = [t["function"]["name"] for t in (body.get("tools") or [])]
+
+        # basic_2step scenario: list_services -> get_service_detail -> final text
+        if "list_services" in tool_names:
+            tool_msgs = [m for m in msgs if m.get("role") == "tool"]
+            if not tool_msgs:
+                return {
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "call_1",
+                                        "type": "function",
+                                        "function": {"name": "list_services", "arguments": "{}"},
+                                    }
+                                ],
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 50,
+                        "completion_tokens": 10,
+                        "prompt_tokens_details": {"cached_tokens": 20},
+                        "completion_tokens_details": {"reasoning_tokens": 4},
+                    },
+                }
+            if len(tool_msgs) == 1:
+                return {
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "call_2",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "get_service_detail",
+                                            "arguments": json.dumps({"service": "billing-api"}),
+                                        },
+                                    }
+                                ],
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 70, "completion_tokens": 12},
+                }
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "billing-api runs on port 8443 and is owned by team-ledger.",
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 90, "completion_tokens": 15},
+            }
+
+        # error_recovery scenario: wrong region -> error -> retry eu-west-1 -> answer 42
+        if "query_metrics" in tool_names:
+            tool_msgs = [m for m in msgs if m.get("role") == "tool"]
+            if not tool_msgs:
+                return {
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                # Also exercise plain-text call:<verb>{...} synthesis!
+                                "content": 'call:query_metrics{region: "us-east-9"}',
+                            },
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 30, "completion_tokens": 8},
+                }
+            if len(tool_msgs) == 1:
+                return {
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "call_retry",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "query_metrics",
+                                            "arguments": '{"region": "eu-west-1"}',
+                                        },
+                                    }
+                                ],
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 50, "completion_tokens": 10},
+                }
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "Recovered eu-west-1 p99_ms is 42.",
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 60, "completion_tokens": 12},
+            }
+
+        return {
+            "choices": [
+                {"message": {"role": "assistant", "content": "done"}, "finish_reason": "stop"}
+            ],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 2},
+        }
+
+    set_response(scripted_tool_server)
+
+    rows, summary = run_forge_area(
+        url=url,
+        model="mock-model",
+        max_tokens=512,
+        timeout_s=10,
+        auth_header="",
+        names=["basic_2step", "error_recovery"],
+        transport="openai",
+    )
+    assert summary["transport"] == "openai"
+    assert summary["n_scenarios"] == 2
+    assert summary["n_pass"] == 2
+    assert summary["pass_rate"] == 100.0
+    assert rows[0]["case_id"] == "basic_2step"
+    assert rows[0]["pass"] is True
+    assert len(rows[0]["iterations"]) == 3
+    assert rows[0]["cached_read_tokens"] == 20
+    assert rows[0]["reasoning_tokens"] == 4
+    assert rows[1]["case_id"] == "error_recovery"
+    assert rows[1]["pass"] is True
+    assert len(rows[1]["iterations"]) == 3
+    posts = [c for c in captured if c["path"] == "/v1/chat/completions"]
+    assert len(posts) == 6
+    assert posts[0]["body"]["tool_choice"] == "auto"

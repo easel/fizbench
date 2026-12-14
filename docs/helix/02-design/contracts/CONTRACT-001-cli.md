@@ -85,7 +85,7 @@ applies.
 |---------|------|----------|-------|-------|
 | `--areas` | string | no | default when omitted: `smoke` | comma list or literal `all` |
 | `--area` | enum | no | **deprecated**; MUST NOT combine with `--areas` | prints deprecation note |
-| Valid area names | enum | — | `smoke`, `ds4-eval`, `gsm8k`, `truthfulqa-mc1`, `hellaswag`, `code`, `longctx`, `agent`, `agent_recorded`, `agent_recorded_v1`, `forge` | unknown name → argparse error |
+| Valid area names | enum | — | `smoke`, `ds4-eval`, `gsm8k`, `truthfulqa-mc1`, `hellaswag`, `code`, `code-exec`, `longctx`, `agent`, `agent_recorded`, `agent_recorded_v1`, `forge` | unknown name → argparse error; `code-exec` aliases `code` |
 
 #### `--areas all` membership (normative policy)
 
@@ -136,6 +136,8 @@ explicitly.
 | `--reasoning-effort` | `low`\|`medium`\|`high` | no | default `high`; used by `openai` thinking style |
 | `--thinking-budget-tokens` | int | no | Anthropic-shape budget when think (`anthropic` style) |
 | `--client-thinking-budget` | int | no | client abort mode — separate benchmark mode (auto-enables streaming) |
+| `--longctx-tier` | `quick`\|`full` | no | default `full` (32k–256k); `quick` selects 32k & 64k |
+| `--forge-transport` | `auto`\|`openai`\|`anthropic` | no | default `auto` (`openai` stdlib `/v1/chat/completions` except `api.anthropic.com`) |
 
 ### agent_recorded-only flags
 

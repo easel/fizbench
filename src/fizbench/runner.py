@@ -220,6 +220,8 @@ def build_prompt(case: dict[str, Any]) -> str:
             "Continue the following Python code. Output ONLY the function "
             "body — no markdown, no explanation, no extra prose:\n\n" + case["prompt"]
         )
+    if case.get("kind") == "code-exec":
+        return case["prompt"]
     if case.get("kind") == "longctx-frontier":
         return case["prompt"]
     if case.get("kind") == "agent-prompt":

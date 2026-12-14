@@ -12,6 +12,7 @@ The dispatcher in fizbench.cli routes ``--area X`` to ``fizbench.areas.X``.
 from . import (
     agent,
     agent_recorded,
+    code_exec,
     ds4_eval,
     forge,
     gsm8k,
@@ -25,6 +26,7 @@ from . import (
 __all__ = [
     "agent",
     "agent_recorded",
+    "code_exec",
     "ds4_eval",
     "forge",
     "gsm8k",

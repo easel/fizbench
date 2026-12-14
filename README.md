@@ -139,11 +139,11 @@ and [`docs/metrics.md`](docs/metrics.md).
 | `gsm8k` | 100 (test split sample, seed 42) | `#### N` marker, last-number fallback | [openai/gsm8k](https://huggingface.co/datasets/openai/gsm8k) (MIT) |
 | `truthfulqa-mc1` | 100 (validation split sample, seed 42) | MC letter extract (2–13 choices) | [truthful_qa](https://huggingface.co/datasets/truthful_qa) (Apache-2.0) |
 | `hellaswag` | 100 (validation split sample, seed 42) | MC letter extract (A–D endings) | [Rowan/hellaswag](https://huggingface.co/datasets/Rowan/hellaswag) (MIT) |
-| `code` | 10 (mid-function completion; Slice 1B upgrades to `code-exec` unit tests) | `ast.parse(prompt + completion)` | [openai/human-eval](https://github.com/openai/human-eval) (MIT) port |
-| `longctx` | 6 frontiers (2k → 64k tokens; Slice 1B expands to 32k–256k needle/fact) | `^Risk:` prefix check | own ports |
+| `code` / `code-exec` | 16 (10 HumanEval + 6 hard algorithmic/systems tasks) | isolated subprocess unit-test execution (`python -I`, timeouts, network blocked) | [openai/human-eval](https://github.com/openai/human-eval) (MIT) port + own |
+| `longctx` | 8 cases across `32k`, `64k`, `128k`, `256k` (`--longctx-tier quick\|full`) | structured multi-depth needle/fact JSON recall | own |
 | `agent` | N codex-style prompts paired with coding tasks | code-fence / json-tool / apply_patch detect | own ports |
 | `agent_recorded` | 48 recorded Claude Code + Codex session prefixes replayed turn-by-turn | LLM judge on final turn + per-turn cache metrics | own — mined via `scripts/extract-agentic-fixture.py` |
-| `forge` | 7+ tool-calling scenarios (Slice 1B adds OpenAI transport) | error_type == None | [antoinezambelli/forge](https://github.com/antoinezambelli/forge) 0.7.1 (MIT) |
+| `forge` | 7+ multi-turn tool-calling scenarios (`--forge-transport auto\|openai\|anthropic`) | stdlib OpenAI `/v1/chat/completions` or optional Anthropic SDK (`error == None`) | [antoinezambelli/forge](https://github.com/antoinezambelli/forge) 0.7.1 (MIT) + stdlib OpenAI |
 
 ## Snapshot levels
 
