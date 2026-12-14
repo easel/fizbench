@@ -18,10 +18,11 @@ from fizbench.areas.code_exec import (
     grade_code_exec,
     grade_code_exec_case,
 )
+from fizbench.areas.code_exec import (
+    GRADER_VERSION as _EXEC_GRADER_VERSION,
+)
 
-# Bumped from 1 -> 2 when code grading moved from syntax-only ast.parse to
-# isolated subprocess unit-test execution.
-GRADER_VERSION = 2
+GRADER_VERSION = _EXEC_GRADER_VERSION
 
 SCRIPT_DIR = Path(__file__).resolve().parent.parent
 FIXTURE_PATH = SCRIPT_DIR / "fixtures" / "humaneval" / "cases.json"

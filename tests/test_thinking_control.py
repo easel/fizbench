@@ -304,7 +304,7 @@ def test_resolve_and_apply_thinking_style_budget_tokens_and_gpt4_auto():
             model_id="gpt-4o",
             thinking_budget_tokens=1024,
         )
-        == "openai"
+        == "off"
     )
     assert (
         resolve_thinking_style(

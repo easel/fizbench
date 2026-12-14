@@ -19,6 +19,8 @@ import io
 import json
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from fizbench.cli import resolve_model
 from fizbench.runner import DEFAULT_SYSTEM_PROMPT, build_prompt, run_case
 
@@ -263,7 +265,7 @@ def test_run_case_thinking_style_off_omits_all_thinking_fields():
 
 
 def test_run_case_thinking_style_auto_selects_per_provider():
-    """auto style picks openai for api.openai.com, anthropic for claude, qwen for localhost."""
+    """Auto style picks OpenAI for o3, Anthropic for Claude and Qwen for localhost."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
 
     def _capture_for(url: str, model: str, **kw) -> dict:
@@ -291,6 +293,48 @@ def test_run_case_thinking_style_auto_selects_per_provider():
     assert local_body["chat_template_kwargs"] == {"enable_thinking": True}
     assert "thinking" not in local_body
     assert "reasoning_effort" not in local_body
+
+
+@pytest.mark.parametrize(
+    ("url", "model", "budget", "expected_style"),
+    [
+        ("https://api.openai.com/v1", "gpt-4o", None, "off"),
+        ("https://api.openai.com/v1", "gpt-4o", 1024, "off"),
+        ("https://api.openai.com/v1", "gpt-4-turbo", 1024, "off"),
+        ("https://api.openai.com/v1", "gpt-3.5-turbo", 1024, "off"),
+        ("https://api.openai.com/v1", "chatgpt-4o-latest", 1024, "off"),
+        ("https://openrouter.ai/api/v1", "openai/gpt-4o", 1024, "off"),
+        ("https://api.openai.com/v1", "o3", 1024, "openai"),
+        ("https://api.openai.com/v1", "gpt-5", None, "openai"),
+        ("https://openrouter.ai/api/v1", "openai/o1-mini", 1024, "openai"),
+        ("https://openrouter.ai/api/v1", "openai/o4-mini", 1024, "openai"),
+        ("https://openrouter.ai/api/v1", "openai/gpt-6", 1024, "openai"),
+    ],
+)
+def test_run_case_auto_only_sends_reasoning_effort_to_openai_reasoning_models(
+    url, model, budget, expected_style
+):
+    def fake_urlopen(req, timeout=None):
+        body = json.loads(req.data)
+        if expected_style == "off":
+            assert "reasoning_effort" not in body
+        else:
+            assert body["reasoning_effort"] == "high"
+        assert "thinking" not in body
+        assert "chat_template_kwargs" not in body
+        return _mock_urlopen(_chat_response())
+
+    with patch("urllib.request.urlopen", side_effect=fake_urlopen) as urlopen:
+        row = run_case(
+            url=url,
+            model=model,
+            case={"id": "x", "kind": "integer", "question": "1+1?"},
+            think=True,
+            thinking_budget_tokens=budget,
+        )
+    urlopen.assert_called_once()
+    assert row["thinking_style"] == expected_style
+    assert row["content"] == "ok"
 
 
 def test_run_case_card_tokens_win_over_family_map():

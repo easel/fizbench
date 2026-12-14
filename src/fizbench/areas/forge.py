@@ -364,8 +364,12 @@ def _extract_anthropic_usage_dict(response: Any) -> dict[str, Any] | None:
 
 def _aggregate_forge_telemetry(iterations: list[dict[str, Any]]) -> dict[str, Any]:
     """Sum token telemetry and timings across a scenario's iterations."""
-    total_prompt = sum(int(it.get("prompt_tokens") or 0) for it in iterations)
-    total_comp = sum(int(it.get("completion_tokens") or 0) for it in iterations)
+    prompt_vals = [
+        int(it["prompt_tokens"]) for it in iterations if it.get("prompt_tokens") is not None
+    ]
+    comp_vals = [
+        int(it["completion_tokens"]) for it in iterations if it.get("completion_tokens") is not None
+    ]
     cached_vals = [
         it["cached_read_tokens"]
         for it in iterations
@@ -379,8 +383,8 @@ def _aggregate_forge_telemetry(iterations: list[dict[str, Any]]) -> dict[str, An
         and not isinstance(it.get("reasoning_tokens"), bool)
     ]
     return {
-        "prompt_tokens": total_prompt or None,
-        "completion_tokens": total_comp or None,
+        "prompt_tokens": sum(prompt_vals) if prompt_vals else None,
+        "completion_tokens": sum(comp_vals) if comp_vals else None,
         "cached_read_tokens": sum(cached_vals) if cached_vals else None,
         "reasoning_tokens": sum(reason_vals) if reason_vals else None,
         "timings": _forge_aggregate_timings([it.get("timings") for it in iterations]),

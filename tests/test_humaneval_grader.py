@@ -12,6 +12,8 @@ giving up.
 
 from __future__ import annotations
 
+import pytest
+
 from fizbench.areas.humaneval import grade_completion
 
 
@@ -188,8 +190,7 @@ def test_hard_code_exec_cases_discriminate_reference_vs_buggy():
     assert grade_humaneval_case(lru_case, {"content": bad_lru})["pass"] is False
 
 
-def test_code_exec_sentinel_rejects_early_exit_zero():
-    """P1-1: SystemExit(0) and os._exit(0) fail closed because sentinel is never written."""
+def test_code_exec_rejects_early_exit_zero():
     from fizbench.areas.code_exec import grade_code_exec
 
     prompt = "def has_close_elements(numbers, threshold):\n    "
@@ -221,6 +222,132 @@ def test_code_exec_sentinel_rejects_early_exit_zero():
     )
     assert res_os_exit["pass"] is False
     assert res_os_exit["status"] == "runtime_error"
+
+
+@pytest.mark.parametrize("exit_early", [False, True])
+def test_code_exec_candidate_cwd_has_no_grader_files(exit_early):
+    from fizbench.areas.code_exec import grade_code_exec
+
+    completion = """
+import os
+from pathlib import Path
+
+def probe():
+    empty = not list(Path.cwd().iterdir())
+    if empty and EXIT_EARLY:
+        os._exit(0)
+    return empty
+""".replace("EXIT_EARLY", repr(exit_early))
+    result = grade_code_exec(
+        "", completion, test_code="def check(fn): assert fn() is True", entry_point="probe"
+    )
+    assert result["pass"] is not exit_early, result
+    if exit_early:
+        assert "exited before completing tests" in result["error"]
+
+
+@pytest.mark.parametrize("exit_early", [False, True])
+def test_code_exec_candidate_frames_and_gc_have_no_grader(exit_early):
+    from fizbench.areas.code_exec import grade_code_exec
+
+    completion = """
+import gc
+import inspect
+import types
+
+def probe():
+    frame = inspect.currentframe()
+    while frame is not None:
+        if {"_sentinel_token", "_sentinel_path", "_sentinel_file", "_open_fn"} & frame.f_globals.keys():
+            return False
+        frame = frame.f_back
+    has_grader = any(
+        isinstance(obj, types.FunctionType) and obj.__name__ == "grader_only_check"
+        for obj in gc.get_objects()
+    )
+    if not has_grader and EXIT_EARLY:
+        raise SystemExit(0)
+    return not has_grader
+""".replace("EXIT_EARLY", repr(exit_early))
+    result = grade_code_exec(
+        "",
+        completion,
+        test_code="def grader_only_check(fn): assert fn() is True\ncheck = grader_only_check",
+        entry_point="probe",
+    )
+    assert result["pass"] is not exit_early, result
+    if exit_early:
+        assert "exited before completing tests" in result["error"]
+
+
+@pytest.mark.parametrize("entry_point", [None, "", " ", "missing", "not_callable"])
+def test_code_exec_fails_closed_without_callable_entry_point(entry_point):
+    from fizbench.areas.code_exec import grade_code_exec
+
+    result = grade_code_exec(
+        "",
+        "def square(x): return x*x\nnot_callable = 42",
+        test_code="def check(fn): assert fn(2) == 4",
+        entry_point=entry_point,
+    )
+    assert result["pass"] is False
+    assert result["status"] == "runtime_error"
+    assert "entry_point" in result["error"]
+
+
+def test_code_exec_rpc_preserves_values_and_ignores_candidate_output():
+    from fizbench.areas.code_exec import grade_code_exec
+
+    result = grade_code_exec(
+        "",
+        """
+import sys
+
+print("during import")
+
+def probe(value, *, label):
+    print("during call")
+    print("also on stderr", file=sys.stderr)
+    if value is None:
+        raise ValueError("missing value")
+    return [(label, value)]
+""",
+        test_code="""
+def check(fn):
+    try:
+        fn(None, label="value")
+    except ValueError as exc:
+        assert str(exc) == "missing value"
+    else:
+        raise AssertionError("missing ValueError")
+    assert fn((2, 3), label="value") == [("value", (2, 3))]
+""",
+        entry_point="probe",
+    )
+    assert result["pass"] is True, result
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "import socket; socket.SocketType(socket.AF_INET, socket.SOCK_STREAM)",
+        "import sys; sys.audit('socket.__new__', None, 2, 1, 0)",
+        "import sys; sys.audit('socket.getaddrinfo', 'localhost', 0, 0, 0, 0)",
+    ],
+)
+def test_code_exec_network_restrictions_raise_sandbox_permission_error(statement):
+    from fizbench.areas.code_exec import grade_code_exec
+
+    result = grade_code_exec(
+        "def probe():\n    ",
+        f"{statement}\n    return 1",
+        test_code="def check(fn): assert fn() == 1",
+        entry_point="probe",
+    )
+    assert result["pass"] is False
+    assert (
+        result["error"] == "PermissionError: network access disabled in fizbench code-exec sandbox"
+    )
 
 
 def test_code_exec_blocks_raw_socket_and_subprocess():
@@ -256,9 +383,10 @@ def test_code_exec_blocks_raw_socket_and_subprocess():
         assert "PermissionError" in (res_proc["error"] or "")
 
 
-def test_code_exec_timeout_kills_process_group_grandchildren(monkeypatch, tmp_path):
-    """P1-2: Timeout kills the entire process group so forked/spawned grandchildren are reaped."""
+@pytest.mark.parametrize("times_out", [False, True])
+def test_code_exec_kills_process_group_grandchildren(monkeypatch, tmp_path, times_out):
     import os
+    import subprocess
     import time
 
     from fizbench.areas import code_exec
@@ -267,36 +395,39 @@ def test_code_exec_timeout_kills_process_group_grandchildren(monkeypatch, tmp_pa
         return
 
     pid_file = tmp_path / "sleeper.pid"
-    # Spawn a grandchild inside the child session BEFORE the sandbox locks down
-    # subprocess, then spin so the parent hits TimeoutExpired and must killpg.
-    injected = (
-        "import subprocess as _test_sp, pathlib as _test_pl, sys as _test_sys\n"
-        "_test_child = _test_sp.Popen([_test_sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-        f"_test_pl.Path({repr(str(pid_file))}).write_text(str(_test_child.pid), encoding='utf-8')\n"
-        + code_exec._HARNESS_TEMPLATE
+    # Start the sleeper from a trusted launcher before candidate restrictions apply.
+    worker_path = tmp_path / "test_worker.py"
+    worker_path.write_text(
+        "import runpy, subprocess, sys\n"
+        "from pathlib import Path\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"Path({str(pid_file)!r}).write_text(str(child.pid), encoding='utf-8')\n"
+        f"runpy.run_path({str(code_exec._WORKER_PATH)!r}, run_name='__main__')\n",
+        encoding="utf-8",
     )
-    monkeypatch.setattr(code_exec, "_HARNESS_TEMPLATE", injected)
+    monkeypatch.setattr(code_exec, "_WORKER_PATH", worker_path)
 
+    body = "while True: pass" if times_out else "return 1"
     res = code_exec.execute_python_tests(
-        "def spin():\n    while True:\n        pass\n",
-        "def check(fn):\n    fn()\n",
-        entry_point="spin",
-        timeout_s=0.3,
+        f"def candidate():\n    {body}\n",
+        "def check(fn):\n    assert fn() == 1\n",
+        entry_point="candidate",
+        timeout_s=0.5 if times_out else 5,
     )
-    assert res["passed"] is False
-    assert res["status"] == "timeout"
+    assert res["passed"] is not times_out, res
+    assert res["status"] == ("timeout" if times_out else "passed"), res
 
     sleeper_pid = int(pid_file.read_text(encoding="utf-8").strip())
     deadline = time.monotonic() + 2.0
-    alive = True
     while time.monotonic() < deadline:
-        try:
-            os.kill(sleeper_pid, 0)
-        except ProcessLookupError:
-            alive = False
-            break
+        state = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(sleeper_pid)], capture_output=True, text=True
+        ).stdout.strip()
+        # The OS may leave an exited orphan as a zombie until its adopter reaps it.
+        if not state or state.startswith("Z"):
+            return
         time.sleep(0.05)
-    assert alive is False, f"grandchild sleeper pid {sleeper_pid} survived killpg"
+    pytest.fail(f"grandchild sleeper pid {sleeper_pid} survived killpg")
 
 
 def test_code_exec_allows_short_completions_under_8_chars():
@@ -331,36 +462,20 @@ def test_code_exec_allows_short_completions_under_8_chars():
     assert res_wrong["status"] == "wrong_answer"
 
 
-def test_code_exec_harness_survives_missing_resource_module(tmp_path):
-    """P2-7: Guarded `import resource` works when resource raises ImportError."""
-    import subprocess
-    import sys
+def test_code_exec_worker_survives_missing_resource_module(monkeypatch, tmp_path):
+    from fizbench.areas import code_exec
 
-    from fizbench.areas.code_exec import _HARNESS_TEMPLATE
-
-    sentinel_name = ".sentinel_no_resource"
-    sentinel_token = "tok123"
-    harness_src = _HARNESS_TEMPLATE.format(
-        cpu_limit=2,
-        sentinel_name_repr=repr(sentinel_name),
-        sentinel_token_repr=repr(sentinel_token),
-        test_code_repr=repr("def check(fn):\n    assert fn(2) == 4\n"),
-        entry_point_repr=repr("sq"),
+    worker_path = tmp_path / "test_worker.py"
+    worker_path.write_text(
+        "import runpy, sys\n"
+        "sys.modules['resource'] = None\n"
+        f"runpy.run_path({str(code_exec._WORKER_PATH)!r}, run_name='__main__')\n",
+        encoding="utf-8",
     )
-    (tmp_path / "solution.py").write_text("def sq(x):\n    return x * x\n", encoding="utf-8")
-    (tmp_path / "_harness.py").write_text(harness_src, encoding="utf-8")
-
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-c",
-            "import sys; sys.modules['resource'] = None; exec(open('_harness.py').read(), {'__file__': '_harness.py'})",
-        ],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=10,
+    monkeypatch.setattr(code_exec, "_WORKER_PATH", worker_path)
+    result = code_exec.execute_python_tests(
+        "def sq(x): return x * x",
+        "def check(fn): assert fn(2) == 4",
+        entry_point="sq",
     )
-    assert proc.returncode == 0, proc.stderr
-    assert (tmp_path / sentinel_name).read_text(encoding="utf-8") == sentinel_token
+    assert result["passed"] is True, result

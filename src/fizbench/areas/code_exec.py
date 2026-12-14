@@ -1,8 +1,9 @@
 """Isolated subprocess unit-test execution grader for ``code`` / ``code-exec``.
 
 Replaces syntax-only ``ast.parse`` grading with deterministic unit-test
-execution in an isolated temporary directory and sanitized ``python -I``
-subprocess with wall/CPU timeouts and network socket blocking.
+execution in the grader process. Candidate code runs in a sanitized ``python -I``
+subprocess with an empty working directory, wall/CPU timeouts, and network
+and process-spawning restrictions.
 
 Stdlib-only — zero third-party runtime dependencies.
 """
@@ -13,16 +14,20 @@ import ast
 import math
 import os
 import re
-import secrets
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
+from queue import Empty, SimpleQueue
+from threading import Thread
 from typing import Any
 
-GRADER_VERSION = 2
+from fizbench.areas._code_exec_worker import receive, send
+
+GRADER_VERSION = 3
 DEFAULT_EXEC_TIMEOUT_S = 5.0
 
 _FENCE_RE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
@@ -106,69 +111,88 @@ def _assemble_program(
     return None, True
 
 
-_HARNESS_TEMPLATE = """\
-import _socket
-import importlib.util
-import os
-import pathlib
-import socket
-import subprocess
-import sys
+_WORKER_PATH = Path(__file__).with_name("_code_exec_worker.py").resolve()
 
-try:
-    import resource
-except ImportError:
-    resource = None
 
-# Soft CPU cap (best-effort on POSIX) so tight infinite loops fail fast.
-if resource is not None:
-    try:
-        cpu_lim = {cpu_limit}
-        resource.setrlimit(resource.RLIMIT_CPU, (cpu_lim, cpu_lim))
-    except Exception:
-        pass
+def _check_candidate(
+    proc: subprocess.Popen[bytes], program: str, test_code: str, entry_point: str
+) -> None:
+    assert proc.stdin is not None and proc.stdout is not None
+    failure: RuntimeError | None = None
 
-# Block outbound/inbound network sockets and subprocess/process spawning before loading solution.
-def _blocked_network(*_a, **_kw):
-    raise PermissionError("network access disabled in fizbench code-exec sandbox")
+    def exchange(message: list[Any], expected: str) -> tuple[str, Any]:
+        nonlocal failure
+        if failure is not None:
+            raise failure
+        try:
+            send(proc.stdin, message)
+            reply = receive(proc.stdout)
+            if not isinstance(reply, list) or len(reply) != 2:
+                raise ValueError("invalid candidate RPC reply")
+            kind, value = reply
+            if kind == "error":
+                raise ValueError(str(value))
+            if kind != expected and not (expected == "result" and kind == "value_error"):
+                raise ValueError("invalid candidate RPC reply")
+        except (EOFError, OSError, ValueError, TypeError, RecursionError) as exc:
+            failure = RuntimeError(str(exc))
+            raise failure from exc
+        return kind, value
 
-def _blocked_proc(*_a, **_kw):
-    raise PermissionError("process spawning disabled in fizbench code-exec sandbox")
+    def call(
+        operation: str, instance: int | None, method: str | None, args: tuple, kwargs: dict
+    ) -> Any:
+        kind, value = exchange([operation, instance, method, args, kwargs], "result")
+        if kind == "value_error":
+            # The RPN and topological-order checks expect ValueError for invalid inputs.
+            raise ValueError(value)
+        return value
 
-_socket.socket = _blocked_network
-socket.socket = _blocked_network
-socket.create_connection = _blocked_network
+    class RemoteInstance:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self.handle = call("construct", None, None, args, kwargs)
 
-for _sp_attr in ("Popen", "run", "call", "check_call", "check_output"):
-    setattr(subprocess, _sp_attr, _blocked_proc)
+        def __getattr__(self, method: str) -> Callable[..., Any]:
+            def invoke(*args: Any, **kwargs: Any) -> Any:
+                return call("method", self.handle, method, args, kwargs)
 
-for _os_attr in ("system", "popen", "fork", "forkpty", "posix_spawn", "posix_spawnp"):
-    if hasattr(os, _os_attr):
-        setattr(os, _os_attr, _blocked_proc)
+            return invoke
 
-_open_fn = open
-_sentinel_file = pathlib.Path(__file__).with_name({sentinel_name_repr})
-_sentinel_token = {sentinel_token_repr}
+    def remote_function(*args: Any, **kwargs: Any) -> Any:
+        return call("call", None, None, args, kwargs)
 
-_sol_path = pathlib.Path(__file__).with_name("solution.py")
-_spec = importlib.util.spec_from_file_location("solution", _sol_path)
-solution = importlib.util.module_from_spec(_spec)
-sys.modules["solution"] = solution
-_spec.loader.exec_module(solution)
+    namespace: dict[str, Any] = {}
+    exec(compile(test_code, "<code-exec tests>", "exec", dont_inherit=True, optimize=0), namespace)
+    check = namespace.get("check")
+    if not callable(check):
+        raise RuntimeError("unit tests must define a callable check")
 
-TEST_CODE = {test_code_repr}
-ENTRY_POINT = {entry_point_repr}
+    _, is_class = exchange([program, entry_point], "ready")
+    if not isinstance(is_class, bool):
+        raise RuntimeError("candidate did not initialize")
+    check(RemoteInstance if is_class else remote_function)
+    if failure is not None:
+        raise failure
+    exchange(["finish", None, None, [], {}], "finished")
+    proc.stdin.close()
+    if proc.wait() != 0:
+        raise RuntimeError(f"candidate exited with code {proc.returncode}")
 
-ns = dict(vars(solution))
-exec(compile(TEST_CODE, "<tests>", "exec"), ns)
-if "check" in ns and ENTRY_POINT:
-    if ENTRY_POINT not in ns:
-        raise NameError(f"entry_point {{ENTRY_POINT!r}} not defined in solution")
-    ns["check"](ns[ENTRY_POINT])
 
-with _open_fn(_sentinel_file, "w", encoding="utf-8") as _sf:
-    _sf.write(_sentinel_token)
-"""
+def _stop_candidate(proc: subprocess.Popen[bytes]) -> None:
+    if os.name == "posix":
+        try:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except PermissionError:
+                # macOS can report EPERM while the session leader is exiting.
+                proc.wait(timeout=0.1)
+                os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    else:
+        proc.kill()
+    proc.wait()
 
 
 def execute_python_tests(
@@ -178,109 +202,56 @@ def execute_python_tests(
     entry_point: str | None = None,
     timeout_s: float = DEFAULT_EXEC_TIMEOUT_S,
 ) -> dict[str, Any]:
-    """Execute ``program_source`` against ``test_code`` in an isolated subprocess."""
-    cpu_limit = max(1, math.ceil(timeout_s) + 1)
-    sentinel_name = f".fizbench_sentinel_{secrets.token_hex(8)}"
-    sentinel_token = secrets.token_hex(32)
-    harness_src = _HARNESS_TEMPLATE.format(
-        cpu_limit=cpu_limit,
-        sentinel_name_repr=repr(sentinel_name),
-        sentinel_token_repr=repr(sentinel_token),
-        test_code_repr=repr(test_code),
-        entry_point_repr=repr(entry_point),
-    )
-
-    clean_env = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "PYTHONDONTWRITEBYTECODE": "1",
-        "PYTHONNOUSERSITE": "1",
-        "PYTHONIOENCODING": "utf-8",
-    }
-
+    """Run trusted checks in the grader and candidate code in a separate interpreter."""
     t0 = time.perf_counter()
-    with tempfile.TemporaryDirectory(prefix="fizbench_code_exec_") as tmpdir:
-        tmp = Path(tmpdir)
-        sentinel_path = tmp / sentinel_name
-        (tmp / "solution.py").write_text(program_source, encoding="utf-8")
-        (tmp / "_harness.py").write_text(harness_src, encoding="utf-8")
-        popen_kwargs: dict[str, Any] = {
-            "cwd": tmp,
-            "env": clean_env,
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.PIPE,
-            "text": True,
-        }
-        if os.name == "posix":
-            popen_kwargs["start_new_session"] = True
-        proc = subprocess.Popen(
-            [sys.executable, "-I", "_harness.py"],
-            **popen_kwargs,
-        )
-        try:
-            stdout, stderr_out = proc.communicate(timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            if os.name == "posix":
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            else:
-                proc.kill()
-            try:
-                proc.communicate(timeout=2.0)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-            wall_ms = round((time.perf_counter() - t0) * 1000, 1)
-            return {
-                "passed": False,
-                "status": "timeout",
-                "given": "timeout",
-                "error": f"execution exceeded {timeout_s}s timeout",
-                "wall_ms": wall_ms,
-            }
-
-        sentinel_ok = False
-        try:
-            sentinel_ok = (
-                proc.returncode == 0
-                and sentinel_path.is_file()
-                and sentinel_path.read_text(encoding="utf-8") == sentinel_token
+    status, given, error = "runtime_error", "runtime_error", "missing entry_point"
+    if entry_point and entry_point.strip():
+        with tempfile.TemporaryDirectory(prefix="fizbench_code_exec_") as tmpdir:
+            cpu_limit = max(1, math.ceil(timeout_s) + 1)
+            proc = subprocess.Popen(
+                [sys.executable, "-I", "-S", "-B", str(_WORKER_PATH), str(cpu_limit)],
+                cwd=tmpdir,
+                env={"PATH": os.defpath},
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                start_new_session=os.name == "posix",
             )
-        except OSError:
-            sentinel_ok = False
+            outcome: SimpleQueue[tuple[str, str, str | None]] = SimpleQueue()
 
-    wall_ms = round((time.perf_counter() - t0) * 1000, 1)
-    if proc.returncode == 0 and sentinel_ok:
-        return {
-            "passed": True,
-            "status": "passed",
-            "given": "tests_passed",
-            "error": None,
-            "wall_ms": wall_ms,
-        }
+            def grade() -> None:
+                # This thread owns the RPC streams so the caller can enforce a wall
+                # deadline even if the candidate stops reading or replying.
+                assert proc.stdin is not None and proc.stdout is not None
+                try:
+                    with proc.stdin, proc.stdout:
+                        _check_candidate(proc, program_source, test_code, entry_point)
+                except AssertionError as exc:
+                    outcome.put(("wrong_answer", "assertion_failed", str(exc) or "AssertionError"))
+                except Exception as exc:
+                    outcome.put(("runtime_error", "runtime_error", str(exc) or type(exc).__name__))
+                else:
+                    outcome.put(("passed", "tests_passed", None))
 
-    stderr = (stderr_out or stdout or "").strip()
-    if proc.returncode == 0 and not sentinel_ok:
-        last_line = (
-            stderr.splitlines()[-1]
-            if stderr
-            else "process exited early without completing tests (missing sentinel)"
-        )
-    else:
-        last_line = stderr.splitlines()[-1] if stderr else f"exit code {proc.returncode}"
-    if "AssertionError" in stderr:
-        status = "wrong_answer"
-        given = "assertion_failed"
-    else:
-        status = "runtime_error"
-        given = "runtime_error"
+            try:
+                Thread(target=grade, daemon=True).start()
+                remaining = max(0, timeout_s - (time.perf_counter() - t0))
+                status, given, error = outcome.get(timeout=remaining)
+            except Empty:
+                status, given, error = (
+                    "timeout",
+                    "timeout",
+                    f"execution exceeded {timeout_s}s timeout",
+                )
+            finally:
+                _stop_candidate(proc)
+
     return {
-        "passed": False,
+        "passed": status == "passed",
         "status": status,
         "given": given,
-        "error": last_line[:300],
-        "wall_ms": wall_ms,
+        "error": error[:300] if error else None,
+        "wall_ms": round((time.perf_counter() - t0) * 1000, 1),
     }
 
 

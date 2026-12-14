@@ -29,6 +29,7 @@ requested mode.
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlsplit
 
 THINKING_STYLES = ("auto", "openai", "anthropic", "qwen", "off")
 
@@ -48,6 +49,7 @@ FAMILY_TOKENS: dict[str, dict[str, str]] = {
 _VERIFY_SLACK = 0.05
 
 _OPENAI_MODEL_PREFIXES = ("o1", "o3", "o4", "gpt-5", "gpt-6")
+_OPENAI_NON_REASONING_PREFIXES = ("gpt-4", "gpt-3.5", "chatgpt-4o")
 _QWEN_STYLE_MARKERS = (
     "qwen",
     "deepseek",
@@ -75,8 +77,8 @@ def resolve_thinking_style(
     Explicit non-``auto`` values are validated and returned verbatim.
     When ``thinking_style == "auto"``, resolution checks:
       1. Explicit ``card["thinking_style"]`` or ``card["thinking_control"]["style"]``.
-      2. URL/model heuristics for Anthropic (``anthropic.com`` / ``claude``)
-         and OpenAI reasoning models (``api.openai.com`` / ``o1``/``o3``/``o4``/``gpt-5``/``gpt-6``).
+      2. URL/model heuristics for Anthropic and OpenAI reasoning models.
+         Non-reasoning OpenAI models on OpenAI and OpenRouter resolve to ``"off"``.
       3. Local/open-weight servers (``server_honors_api_flags`` or model
          family markers like ``qwen`` / ``gemma`` / ``deepseek``) → ``"qwen"``.
       4. Local loopback URLs → ``"qwen"``; remote gateways → ``"openai"``.
@@ -102,12 +104,16 @@ def resolve_thinking_style(
     if "anthropic.com" in url_l or "claude" in model_l or model_l.startswith("anthropic/"):
         return "anthropic"
 
-    if "api.openai.com" in url_l or any(
-        model_l.startswith(pfx) or f"/{pfx}" in model_l for pfx in _OPENAI_MODEL_PREFIXES
-    ):
+    model_name = model_l.rsplit("/", 1)[-1]
+    if model_name.startswith(_OPENAI_MODEL_PREFIXES):
         return "openai"
 
-    if "openrouter.ai" in url_l:
+    host = urlsplit(url_l).hostname
+    if host == "api.openai.com":
+        return "off"
+    if host == "openrouter.ai":
+        if model_l.startswith("openai/") or model_name.startswith(_OPENAI_NON_REASONING_PREFIXES):
+            return "off"
         return "openai"
 
     if server_honors_api_flags or any(m in model_l for m in _QWEN_STYLE_MARKERS):

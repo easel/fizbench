@@ -21,10 +21,28 @@ in isolation — no live server, no anthropic SDK round-trip.
 from __future__ import annotations
 
 from fizbench.areas.forge import (
+    _aggregate_forge_telemetry,
     _coerce_relaxed_json,
     _parse_plain_text_tool_calls,
     _strip_plain_text_tool_calls,
 )
+
+
+def test_aggregate_forge_telemetry_preserves_measured_zero():
+    result = _aggregate_forge_telemetry(
+        [{"prompt_tokens": None, "completion_tokens": 0}, {"prompt_tokens": 0}]
+    )
+    assert result["prompt_tokens"] == 0
+    assert result["completion_tokens"] == 0
+
+
+def test_aggregate_forge_telemetry_preserves_absent_totals():
+    result = _aggregate_forge_telemetry(
+        [{"prompt_tokens": None}, {"prompt_tokens": None, "completion_tokens": None}]
+    )
+    assert result["prompt_tokens"] is None
+    assert result["completion_tokens"] is None
+
 
 # ───────────────────────── _parse_plain_text_tool_calls ─────────────────────────
 
