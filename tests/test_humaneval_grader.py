@@ -383,6 +383,43 @@ def test_code_exec_blocks_raw_socket_and_subprocess():
         assert "PermissionError" in (res_proc["error"] or "")
 
 
+def test_code_exec_blocks_socketpair_helpers():
+    """Round-3 P1: socketpair/fromfd helpers fail closed even when sockets close cleanly."""
+    from fizbench.areas.code_exec import grade_code_exec
+
+    test_code = "def check(fn):\n    assert fn() == 1\n"
+
+    # A candidate that closes every pair socket must still never receive live sockets.
+    res_pair = grade_code_exec(
+        "import _socket\ndef probe():\n    ",
+        "a, b = _socket.socketpair()\n    a.close()\n    b.close()\n    return 1\n",
+        test_code=test_code,
+        entry_point="probe",
+    )
+    assert res_pair["pass"] is False
+    assert res_pair["status"] == "runtime_error"
+    assert (
+        res_pair["error"]
+        == "PermissionError: network access disabled in fizbench code-exec sandbox"
+    )
+
+    for stmt in (
+        "import socket\n    a, b = socket.socketpair()\n    a.close()\n    b.close()\n    return 1\n",
+        "import socket\n    socket.fromfd(0, socket.AF_INET, socket.SOCK_STREAM)\n    return 1\n",
+        "import sys\n    sys.audit('socket.socketpair', None)\n    return 1\n",
+        "import _socket\n    _socket.dup(0)\n    return 1\n",
+    ):
+        res = grade_code_exec(
+            "def probe():\n    ",
+            stmt,
+            test_code=test_code,
+            entry_point="probe",
+        )
+        assert res["pass"] is False
+        assert res["status"] == "runtime_error"
+        assert "PermissionError" in (res["error"] or "")
+
+
 @pytest.mark.parametrize("times_out", [False, True])
 def test_code_exec_kills_process_group_grandchildren(monkeypatch, tmp_path, times_out):
     import os

@@ -60,13 +60,6 @@ def _restrict_candidate() -> None:
     def blocked_process(*args: Any, **kwargs: Any) -> None:
         raise PermissionError("process spawning disabled in fizbench code-exec sandbox")
 
-    network_events = {
-        "socket.__new__",
-        "socket.connect",
-        "socket.bind",
-        "socket.getaddrinfo",
-        "socket.sendmsg",
-    }
     process_events = {
         "subprocess.Popen",
         "os.system",
@@ -78,13 +71,18 @@ def _restrict_candidate() -> None:
     }
 
     def audit(event: str, args: tuple[Any, ...]) -> None:
-        if event in network_events:
+        # Block by prefix so no audited socket operation can slip through
+        # (socket.socketpair, socket.gethostbyname, socket.recvmsg, ...).
+        if event.startswith("socket."):
             blocked_network()
         if event in process_events:
             blocked_process()
 
     sys.addaudithook(audit)
     _socket.socket = blocked_network
+    for name in ("socketpair", "fromfd", "dup"):
+        if hasattr(_socket, name):
+            setattr(_socket, name, blocked_network)
     for name in ("socket", "SocketType", "create_connection", "socketpair", "fromfd"):
         if hasattr(socket, name):
             setattr(socket, name, blocked_network)
