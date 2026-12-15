@@ -968,10 +968,14 @@ def test_exact_boundary_fixture_emits_power_ten_not_nine():
 
 
 def test_weak_axis_reason_never_renders_sixty_when_below_threshold():
+    from fractions import Fraction
+
     from fizbench.calibrate import _format_weak_axis_pct, _weak_core_axis_failures
 
-    pct = 59.99999
-    assert _format_weak_axis_pct(pct) != "60"
+    pct = Fraction(60 * 10**16 - 1, 10**16)
+    formatted = _format_weak_axis_pct(pct)
+    assert formatted != "60"
+    assert formatted.startswith("59.")
     assert "60% < 60%" not in ", ".join(
         f"{area} {_format_weak_axis_pct(val)}% < 60%"
         for area, val in _weak_core_axis_failures({"coding": pct})
@@ -991,3 +995,96 @@ def test_build_patch_rounds_display_benchmarks_while_thresholds_use_raw():
     assert patch["power_provenance"]["benchmarks"]["coding"] == 60.0
     assert patch["power"] == 6
     assert "coding 59.96% < 60%" in patch["power_provenance"]["override_reason"]
+
+
+def _envelope_for_axes(model: str, axes: dict[str, tuple[int, int]]) -> dict:
+    return {
+        "schema_version": "result-schema/v1",
+        "run_id": "run-exact",
+        "harness": "fizbench",
+        "timestamp": "2026-12-14T17:00:00Z",
+        "records": [
+            {
+                "area": area,
+                "model": model,
+                "score": {
+                    "passed": passed,
+                    "total": total,
+                    "pass_rate": passed / total,
+                },
+                "metadata": {"quant": "q4", "thinking_style": "medium"},
+            }
+            for area, (passed, total) in axes.items()
+        ],
+    }
+
+
+def test_cli_exact_fraction_four_axes_one_pass_below_94_emits_power_nine(tmp_path):
+    """10**18 denominator: composite ~93.999…% must cap Power at 9, not float-overshoot 10."""
+    denom = 10**18
+    one_below_94 = 94 * 10**16 - 1
+    envelope = _envelope_for_axes(
+        "precision-x",
+        {
+            "agent_loop": (one_below_94, denom),
+            "coding": (one_below_94, denom),
+            "tool_use": (one_below_94, denom),
+            "reasoning": (one_below_94, denom),
+        },
+    )
+    inp = tmp_path / "exact-94.json"
+    out_yaml = tmp_path / "models.yaml"
+    inp.write_text(json.dumps(envelope))
+    proc = _run_cli(
+        "--input",
+        str(inp),
+        "--output",
+        str(out_yaml),
+        "--format",
+        "yaml",
+        "--catalog-version",
+        "2026-12-14",
+        "--deployment-class",
+        "hosted",
+    )
+    assert proc.returncode == 0, proc.stderr
+    text = out_yaml.read_text()
+    assert "power: 9" in text
+    assert "power: 10" not in text
+
+
+def test_cli_exact_fraction_coding_one_pass_below_60_emits_power_six(tmp_path):
+    """10**18 denominator: coding 60·10**16−1 passes must weak-cap Power at 6 with <60% reason."""
+    denom = 10**18
+    coding_one_below = 60 * 10**16 - 1
+    envelope = _envelope_for_axes(
+        "weak-coding-x",
+        {
+            "coding": (coding_one_below, denom),
+            "agent_loop": (denom, denom),
+            "tool_use": (denom, denom),
+            "reasoning": (denom, denom),
+        },
+    )
+    inp = tmp_path / "weak-coding.json"
+    out_yaml = tmp_path / "models.yaml"
+    inp.write_text(json.dumps(envelope))
+    proc = _run_cli(
+        "--input",
+        str(inp),
+        "--output",
+        str(out_yaml),
+        "--format",
+        "yaml",
+        "--catalog-version",
+        "2026-12-14",
+        "--deployment-class",
+        "hosted",
+    )
+    assert proc.returncode == 0, proc.stderr
+    text = out_yaml.read_text()
+    assert "power: 6" in text
+    assert "power: 9" not in text
+    assert "60% < 60%" not in text
+    assert "60.00% < 60%" not in text
+    assert "< 60" in text

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import time
+import urllib.error
 import urllib.request
 from typing import Any
 
@@ -280,6 +281,37 @@ def _iter_sse_frames(resp: Any):
                     pass
 
 
+_TRANSPORT_EXCEPTION_NAMES = frozenset(
+    {
+        "HTTPError",
+        "URLError",
+        "TimeoutError",
+        "ConnectionError",
+        "OSError",
+    }
+)
+
+
+def _format_run_case_transport_error(exc: BaseException) -> tuple[str, int | None]:
+    """Return ``(error_message, http_status)`` for a transport-layer failure."""
+    if isinstance(exc, urllib.error.HTTPError):
+        try:
+            body = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            body = ""
+        err_msg = f"HTTPError: HTTP {exc.code}"
+        if body:
+            err_msg = f"HTTPError: HTTP {exc.code}: {body[:500]}"
+        return err_msg, exc.code
+    return f"{type(exc).__name__}: {exc}", None
+
+
+def _run_case_is_infra_transport(exc: BaseException) -> bool:
+    return (
+        isinstance(exc, urllib.error.HTTPError) or type(exc).__name__ in _TRANSPORT_EXCEPTION_NAMES
+    )
+
+
 def run_case(
     url: str,
     case: dict[str, Any],
@@ -408,18 +440,19 @@ def run_case(
                 data = json.loads(resp.read())
                 http_status = resp.status
         except Exception as e:
-            return {
+            err_msg, status = _format_run_case_transport_error(e)
+            fail_row: dict[str, Any] = {
                 "case_id": case.get("id"),
                 "source": case.get("source"),
                 "pass": False,
-                "error": f"{type(e).__name__}: {e}",
+                "error": err_msg,
                 "wall_seconds": round(time.perf_counter() - t0, 3),
                 "ttft_seconds": None,
                 "prefill_ms": None,
                 "decode_ms": None,
                 "decode_tokens_per_sec": None,
                 "timing_source": "none",
-                "http_status": None,
+                "http_status": status,
                 "streaming": False,
                 "cached_read_tokens": None,
                 "reasoning_tokens": None,
@@ -431,6 +464,9 @@ def run_case(
                 "client_thinking": off_block,
                 "_thinking_injection": injection_info,
             }
+            if _run_case_is_infra_transport(e):
+                fail_row["failure_origin"] = "infra"
+            return fail_row
         wall_raw = time.perf_counter() - t0
         wall = round(wall_raw, 3)
 
@@ -554,11 +590,14 @@ def run_case(
                     aborted = True
                     break
     except Exception as e:
-        return {
+        err_msg, status = _format_run_case_transport_error(e)
+        if status is not None:
+            http_status = status
+        stream_fail: dict[str, Any] = {
             "case_id": case.get("id"),
             "source": case.get("source"),
             "pass": False,
-            "error": f"{type(e).__name__}: {e}",
+            "error": err_msg,
             "wall_seconds": round(time.perf_counter() - t0, 3),
             "ttft_seconds": round(ttft, 4) if ttft is not None else None,
             "prefill_ms": round(ttft * 1000, 3) if ttft is not None else None,
@@ -576,8 +615,10 @@ def run_case(
             "sampling": sampling_sent,
             "client_thinking": off_block,
             "_thinking_injection": injection_info,
-            "failure_origin": "infra",
         }
+        if _run_case_is_infra_transport(e):
+            stream_fail["failure_origin"] = "infra"
+        return stream_fail
 
     if aborted:
         partial_reasoning = "".join(reasoning_parts) if marking == "reasoning_content" else None

@@ -79,10 +79,13 @@ def _slug(value: str) -> str:
     return out.strip("-_") or "unknown"
 
 
-def _fetch_props(url: str, timeout_s: float = 10.0) -> dict[str, Any]:
+def _fetch_props(url: str, *, auth_header: str = "", timeout_s: float = 10.0) -> dict[str, Any]:
     """Curl ``<url>/props``. Empty dict on failure — the caller decides what to do."""
     base = normalize_base_url(url)
-    req = urllib.request.Request(base + "/props", headers={"Accept": "application/json"})
+    headers = {"Accept": "application/json"}
+    if auth_header:
+        headers["Authorization"] = auth_header
+    req = urllib.request.Request(base + "/props", headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
             data = json.loads(resp.read())
@@ -469,7 +472,19 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[fizbench snapshot] {exc}", file=sys.stderr, flush=True)
         return 2
 
-    props = _fetch_props(ns.url)
+    auth_header = ""
+    if ns.auth_env:
+        token = os.environ.get(ns.auth_env, "")
+        if not token:
+            print(
+                f"[fizbench snapshot] --auth-env {ns.auth_env}: env var empty or unset",
+                file=sys.stderr,
+                flush=True,
+            )
+            return 2
+        auth_header = f"Bearer {token}"
+
+    props = _fetch_props(ns.url, auth_header=auth_header)
     if not props:
         print(
             f"[fizbench snapshot] WARNING: no /props at {ns.url} — config will be empty",
@@ -540,19 +555,6 @@ def main(argv: list[str] | None = None) -> int:
     reproducer_argv = ["snapshot", *(argv if argv is not None else sys.argv[2:])]
     (out_root / "command.sh").write_text("#!/bin/sh\n" + _build_command(reproducer_argv) + "\n")
     os.chmod(out_root / "command.sh", 0o755)
-
-    # Resolve auth.
-    auth_header = ""
-    if ns.auth_env:
-        token = os.environ.get(ns.auth_env, "")
-        if not token:
-            print(
-                f"[fizbench snapshot] --auth-env {ns.auth_env}: env var empty or unset",
-                file=sys.stderr,
-                flush=True,
-            )
-            return 2
-        auth_header = f"Bearer {token}"
 
     # Auto-resolve model if left at default — the area runners forward
     # whatever string we hand them, so failing to resolve here would

@@ -29,11 +29,15 @@ import csv
 import inspect
 import io
 import json
+import socket
 import subprocess
 import sys
+import threading
 import types
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -907,36 +911,112 @@ def test_forge_anthropic_native_wire_style_not_qwen_label(monkeypatch) -> None:
         assert rows[0]["thinking_style"] == "anthropic"
 
 
-def test_forge_anthropic_multiturn_injects_thinking_blocks_for_turn_two(monkeypatch) -> None:
-    """Turn-2 Anthropic rebuild must carry signed thinking blocks from turn 1."""
-    from fizbench.areas.forge import (
-        _anthropic_blocks_from_response,
-        _inject_anthropic_thinking_blocks,
-    )
+_FORGE_EVAL_ROOT = Path(__file__).resolve().parents[1] / "src/fizbench/fixtures/forge_eval"
+if str(_FORGE_EVAL_ROOT) not in sys.path:
+    sys.path.insert(0, str(_FORGE_EVAL_ROOT))
 
-    signed = [
-        {"type": "thinking", "thinking": "signed reasoning", "signature": "sig_abc"},
-        {"type": "redacted_thinking", "data": "opaque"},
-    ]
-    blocks_log = [signed]
-    turn2_messages = [
-        {"role": "user", "content": "go"},
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-                {
-                    "id": "toolu_1",
-                    "type": "function",
-                    "function": {"name": "ping", "arguments": "{}"},
-                }
-            ],
-        },
-        {"role": "tool", "tool_call_id": "toolu_1", "content": "pong"},
-    ]
-    patched = _inject_anthropic_thinking_blocks(turn2_messages, blocks_log)
-    assistant = patched[1]
-    assert assistant["anthropic_content_blocks"] == signed
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _start_error_chat_server(*, status: int, body: str) -> tuple[str, HTTPServer, threading.Thread]:
+    port = _free_port()
+    body_bytes = body.encode()
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: object) -> None:
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(length)
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body_bytes)))
+            self.end_headers()
+            self.wfile.write(body_bytes)
+
+    server = HTTPServer(("127.0.0.1", port), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return f"http://127.0.0.1:{port}", server, thread
+
+
+def _assistant_tool_blocks(converted: list[dict], index: int) -> list[dict]:
+    """Return content blocks for the ``index``-th assistant tool-turn message."""
+    seen = 0
+    for msg in converted:
+        if msg.get("role") != "assistant":
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        if any(isinstance(b, dict) and b.get("type") == "tool_use" for b in content):
+            if seen == index:
+                return content
+            seen += 1
+    raise AssertionError(f"assistant tool-turn index {index} not found")
+
+
+def _thinking_block_types(blocks: list[dict]) -> list[str]:
+    return [b["type"] for b in blocks if isinstance(b, dict) and "type" in b]
+
+
+def _install_vendored_converter_deps(monkeypatch) -> None:
+    """Stub optional forge_eval imports so the vendored Anthropic converter loads offline."""
+    if "pydantic" not in sys.modules:
+        pydantic_mod = types.ModuleType("pydantic")
+
+        class _BaseModel:
+            model_config: dict = {}
+
+            def __init__(self, **data: object) -> None:
+                self.__dict__.update(data)
+
+            @classmethod
+            def model_validate(cls, data):  # noqa: ANN001
+                return cls(**data) if isinstance(data, dict) else data
+
+        def _field(default=None, **kwargs):  # noqa: ANN001
+            return default
+
+        def _create_model(name: str, **field_defs):  # noqa: ANN001
+            return type(name, (_BaseModel,), {})
+
+        pydantic_mod.BaseModel = _BaseModel
+        pydantic_mod.Field = _field
+        pydantic_mod.ConfigDict = dict
+        pydantic_mod.create_model = _create_model
+        monkeypatch.setitem(sys.modules, "pydantic", pydantic_mod)
+
+    if "anthropic" not in sys.modules:
+        anthropic_mod = types.ModuleType("anthropic")
+
+        class _APIError(Exception):
+            pass
+
+        anthropic_mod.APIError = _APIError
+        anthropic_mod.AsyncAnthropic = type(
+            "AsyncAnthropic",
+            (),
+            {"__init__": lambda self, **kwargs: None},
+        )
+        monkeypatch.setitem(sys.modules, "anthropic", anthropic_mod)
+
+
+def _vendored_anthropic_convert_messages(messages: list[dict]):
+    """Delegate to the vendored Anthropic client's message converter."""
+    from _forge.clients.anthropic import AnthropicClient  # type: ignore[import-not-found]
+
+    return AnthropicClient._convert_messages(messages)
+
+
+def test_forge_anthropic_thinking_block_helpers_extract_signed_blocks() -> None:
+    from fizbench.areas.forge import _anthropic_blocks_from_response
 
     class FakeThinkingBlock:
         def __init__(self, btype: str) -> None:
@@ -949,12 +1029,262 @@ def test_forge_anthropic_multiturn_injects_thinking_blocks_for_turn_two(monkeypa
         content = [
             FakeThinkingBlock("thinking"),
             FakeThinkingBlock("redacted_thinking"),
-            types.SimpleNamespace(type="tool_use", name="ping", input={}),
+            types.SimpleNamespace(type="tool_use", id="toolu_x", name="ping", input={}),
         ]
 
     extracted = _anthropic_blocks_from_response(FakeResponse())
     assert extracted[0]["signature"] == "sig_abc"
     assert extracted[1]["type"] == "redacted_thinking"
+
+
+@pytest.mark.parametrize(
+    ("scenario", "blocks_by_turn", "messages", "compact_turn1"),
+    [
+        (
+            "tool_then_tool",
+            {
+                ("toolu_2",): [
+                    {"type": "thinking", "thinking": "turn2", "signature": "sig_b"},
+                    {"type": "redacted_thinking", "data": "opaque_b"},
+                ]
+            },
+            [
+                {"role": "user", "content": "start"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "toolu_1",
+                            "type": "function",
+                            "function": {"name": "ping", "arguments": "{}"},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "toolu_1", "content": "pong"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "toolu_2",
+                            "type": "function",
+                            "function": {"name": "ping", "arguments": "{}"},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "toolu_2", "content": "pong"},
+                {"role": "user", "content": "next"},
+            ],
+            False,
+        ),
+        (
+            "text_then_tool",
+            {
+                ("toolu_2",): [
+                    {"type": "thinking", "thinking": "blocks_b", "signature": "sig_b"},
+                ]
+            },
+            [
+                {"role": "user", "content": "start"},
+                {"role": "assistant", "content": "text-only with thinking A"},
+                {"role": "user", "content": "continue"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "toolu_2",
+                            "type": "function",
+                            "function": {"name": "ping", "arguments": "{}"},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "toolu_2", "content": "pong"},
+                {"role": "user", "content": "next"},
+            ],
+            False,
+        ),
+        (
+            "compaction_drops_turn1",
+            {
+                ("toolu_2",): [
+                    {"type": "thinking", "thinking": "blocks_b", "signature": "sig_b"},
+                ]
+            },
+            [
+                {"role": "user", "content": "start"},
+                {"role": "assistant", "content": "compacted away"},
+                {"role": "user", "content": "continue"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "toolu_2",
+                            "type": "function",
+                            "function": {"name": "ping", "arguments": "{}"},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "toolu_2", "content": "pong"},
+                {"role": "user", "content": "next"},
+            ],
+            True,
+        ),
+    ],
+)
+def test_forge_anthropic_three_turn_thinking_replay_by_tool_identity(
+    monkeypatch,
+    scenario: str,
+    blocks_by_turn: dict[tuple[str, ...], list[dict[str, Any]]],
+    messages: list[dict[str, Any]],
+    compact_turn1: bool,
+) -> None:
+    """Signed thinking blocks replay only on the matching native tool_use turn."""
+    from fizbench.areas.forge import _inject_anthropic_thinking_blocks
+
+    _install_vendored_converter_deps(monkeypatch)
+    replay_messages = messages
+    if compact_turn1:
+        replay_messages = messages[2:]
+
+    patched = _inject_anthropic_thinking_blocks(replay_messages, blocks_by_turn)
+    _, converted = _vendored_anthropic_convert_messages(patched)
+
+    expected_b = blocks_by_turn[("toolu_2",)]
+    if scenario == "tool_then_tool":
+        turn1 = _assistant_tool_blocks(converted, 0)
+        turn2 = _assistant_tool_blocks(converted, 1)
+        assert "thinking" not in _thinking_block_types(turn1)
+        assert turn2[: len(expected_b)] == expected_b
+    else:
+        only_tool_turn = _assistant_tool_blocks(converted, 0)
+        assert only_tool_turn[: len(expected_b)] == expected_b
+        assert "thinking" in _thinking_block_types(only_tool_turn)
+
+
+def test_forge_anthropic_recording_client_three_send_replay(monkeypatch) -> None:
+    """Recording client + vendored converter replay blocks on the correct tool turn."""
+    from fizbench.areas.forge import (
+        _anthropic_blocks_from_response,
+        _inject_anthropic_thinking_blocks,
+        _tool_use_ids_from_native_response,
+    )
+
+    _install_vendored_converter_deps(monkeypatch)
+    from _forge.clients.anthropic import AnthropicClient  # type: ignore[import-not-found]
+
+    blocks_by_turn: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    captured_turn3: list[dict[str, Any]] = []
+
+    class Block:
+        def __init__(self, **fields: object) -> None:
+            for k, v in fields.items():
+                setattr(self, k, v)
+
+    async def fake_create(**kwargs):
+        captured_turn3.append(kwargs)
+        if len(captured_turn3) == 1:
+            return types.SimpleNamespace(
+                usage=types.SimpleNamespace(input_tokens=1, output_tokens=1),
+                content=[Block(type="tool_use", id="toolu_1", name="ping", input={})],
+                stop_reason="tool_use",
+            )
+        if len(captured_turn3) == 2:
+            return types.SimpleNamespace(
+                usage=types.SimpleNamespace(input_tokens=1, output_tokens=1),
+                content=[
+                    Block(type="thinking", thinking="turn2", signature="sig_b"),
+                    Block(type="redacted_thinking", data="opaque_b"),
+                    Block(type="tool_use", id="toolu_2", name="ping", input={}),
+                ],
+                stop_reason="tool_use",
+            )
+        return types.SimpleNamespace(
+            usage=types.SimpleNamespace(input_tokens=1, output_tokens=1),
+            content=[Block(type="text", text="done")],
+            stop_reason="end_turn",
+        )
+
+    class ProbeClient(AnthropicClient):
+        def __init__(self) -> None:
+            self.model = "claude-test"
+            self.max_tokens = 4096
+            self._client = types.SimpleNamespace(messages=types.SimpleNamespace(create=fake_create))
+
+        async def send(self, messages, tools=None, **kwargs):
+            patched = _inject_anthropic_thinking_blocks(messages, blocks_by_turn)
+            api_kwargs = self._build_kwargs(patched, tools)
+            response = await self._client.messages.create(**api_kwargs)
+            key = _tool_use_ids_from_native_response(response)
+            if key is not None:
+                blocks = _anthropic_blocks_from_response(response)
+                if blocks:
+                    blocks_by_turn[key] = blocks
+            return response
+
+    async def _run() -> None:
+        client = ProbeClient()
+        await client.send([{"role": "user", "content": "t1"}])
+        await client.send(
+            [
+                {"role": "user", "content": "t1"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "toolu_1",
+                            "type": "function",
+                            "function": {"name": "ping", "arguments": "{}"},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "toolu_1", "content": "pong"},
+                {"role": "user", "content": "t2"},
+            ]
+        )
+        await client.send(
+            [
+                {"role": "user", "content": "t1"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "toolu_1",
+                            "type": "function",
+                            "function": {"name": "ping", "arguments": "{}"},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "toolu_1", "content": "pong"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "toolu_2",
+                            "type": "function",
+                            "function": {"name": "ping", "arguments": "{}"},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "toolu_2", "content": "pong"},
+                {"role": "user", "content": "t3"},
+            ]
+        )
+
+    import asyncio
+
+    asyncio.run(_run())
+    assert len(captured_turn3) == 3
+    _, converted = _vendored_anthropic_convert_messages(captured_turn3[-1]["messages"])
+    turn1 = _assistant_tool_blocks(converted, 0)
+    turn2 = _assistant_tool_blocks(converted, 1)
+    assert "thinking" not in _thinking_block_types(turn1)
+    assert turn2[0]["signature"] == "sig_b"
 
 
 def _install_forge_anthropic_doubles(monkeypatch, fake_client_cls) -> None:
@@ -1041,6 +1371,158 @@ def test_classify_phase2_failure_http_401_stays_infra_even_with_grading_markers(
         "http_status": 401,
     }
     assert _classify_phase2_failure(row) == ("failed", "other")
+
+
+def test_forge_producer_http_401_with_grading_body_exports_failed_other(tmp_path) -> None:
+    body = json.dumps({"error": "ToolArgParseError: tool arguments must decode to an object"})
+    url, server, thread = _start_error_chat_server(status=401, body=body)
+    try:
+        rows, _ = run_forge_area(
+            url=url,
+            model="mock-model",
+            max_tokens=256,
+            timeout_s=5,
+            auth_header="",
+            transport="openai",
+            max_cases=1,
+        )
+        assert rows
+        assert rows[0]["http_status"] == 401
+        assert rows[0].get("failure_origin") == "infra"
+        args = SimpleNamespace(
+            name=None,
+            url=url,
+            model="mock-model",
+            results_csv=tmp_path / "forge.csv",
+            results_envelope=None,
+            thinking_style="auto",
+        )
+        _phase2_export(args, area="forge", rows=rows, think=False)
+        with (tmp_path / "forge.csv").open(newline="") as fh:
+            exported = next(csv.DictReader(fh))
+        assert exported["outcome"] == "failed"
+        assert exported["accepted_at_first_review"] == "na"
+        assert exported["failure_reason"] == "other"
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+
+
+def test_run_case_producer_http_401_with_grading_text_exports_failed_other(tmp_path) -> None:
+    from fizbench.runner import run_case
+
+    body = json.dumps({"error": "MissingExpectedToolCalls: ['lookup_ticket']"})
+    url, server, thread = _start_error_chat_server(status=401, body=body)
+    try:
+        row = run_case(
+            url,
+            {"id": "case-1", "source": "test", "kind": "smoke", "prompt": "hi"},
+            model="mock-model",
+            timeout_s=5,
+        )
+        assert row.get("http_status") == 401
+        assert row.get("failure_origin") == "infra"
+        args = SimpleNamespace(
+            name=None,
+            url=url,
+            model="mock-model",
+            results_csv=tmp_path / "std.csv",
+            results_envelope=None,
+            thinking_style="auto",
+        )
+        failed = dict(row)
+        failed["pass"] = False
+        failed["error"] = row.get("error")
+        _phase2_export(args, area="smoke", rows=[failed], think=False)
+        with (tmp_path / "std.csv").open(newline="") as fh:
+            exported = next(csv.DictReader(fh))
+        assert exported["outcome"] == "failed"
+        assert exported["accepted_at_first_review"] == "na"
+        assert exported["failure_reason"] == "other"
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+
+
+def test_run_case_producer_http_503_exports_failed_no_slot(tmp_path) -> None:
+    from fizbench.runner import run_case
+
+    url, server, thread = _start_error_chat_server(
+        status=503, body=json.dumps({"error": "service unavailable"})
+    )
+    try:
+        row = run_case(
+            url,
+            {"id": "case-1", "source": "test", "kind": "smoke", "prompt": "hi"},
+            model="mock-model",
+            timeout_s=5,
+        )
+        assert row.get("http_status") == 503
+        args = SimpleNamespace(
+            name=None,
+            url=url,
+            model="mock-model",
+            results_csv=tmp_path / "std503.csv",
+            results_envelope=None,
+            thinking_style="auto",
+        )
+        failed = dict(row)
+        failed["pass"] = False
+        _phase2_export(args, area="smoke", rows=[failed], think=False)
+        with (tmp_path / "std503.csv").open(newline="") as fh:
+            exported = next(csv.DictReader(fh))
+        assert exported["outcome"] == "failed"
+        assert exported["accepted_at_first_review"] == "na"
+        assert exported["failure_reason"] == "no_slot_or_router_error"
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+
+
+def test_forge_producer_http_503_context_body_stays_no_slot(tmp_path) -> None:
+    body = json.dumps({"error": "context length exceeded"})
+    url, server, thread = _start_error_chat_server(status=503, body=body)
+    try:
+        rows, _ = run_forge_area(
+            url=url,
+            model="mock-model",
+            max_tokens=256,
+            timeout_s=5,
+            auth_header="",
+            transport="openai",
+            max_cases=1,
+        )
+        assert rows[0]["http_status"] == 503
+        assert _classify_phase2_failure(rows[0]) == ("failed", "no_slot_or_router_error")
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+
+
+def test_phase2_export_preserves_per_row_think_on_envelope(tmp_path) -> None:
+    args = SimpleNamespace(
+        name=None,
+        url="http://host:18440",
+        model="mock-model",
+        results_csv=None,
+        results_envelope=tmp_path / "think.envelope.json",
+        thinking_style="openai",
+    )
+    rows = [
+        {"pass": True, "wall_seconds": 1.0, "think": False},
+        {"pass": True, "wall_seconds": 1.0, "think": True},
+    ]
+    _phase2_export(args, area="smoke", rows=rows, think=False)
+    records = json.loads((tmp_path / "think.envelope.json").read_text())["records"]
+    assert records[0]["metadata"]["think"] is False
+    assert records[1]["metadata"]["think"] is True
+
+
+def test_classify_infra_failure_http_503_with_context_body_is_no_slot() -> None:
+    from fizbench.cli import _classify_infra_failure
+
+    row = {"error": "HTTP 503: context length exceeded", "http_status": 503}
+    assert _classify_infra_failure(row) == ("failed", "no_slot_or_router_error")
 
 
 def test_phase2_export_streaming_timeout_exports_failed_na(tmp_path) -> None:

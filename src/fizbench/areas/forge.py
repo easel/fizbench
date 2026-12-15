@@ -587,43 +587,65 @@ def _anthropic_blocks_from_response(response: Any) -> list[dict[str, Any]]:
     return blocks
 
 
+def _assistant_tool_turn_key(msg: dict[str, Any]) -> tuple[str, ...] | None:
+    """Ordered tuple of emitted ``tool_use`` / ``tool_calls`` IDs for one assistant turn."""
+    if msg.get("role") != "assistant" or not msg.get("tool_calls"):
+        return None
+    ids: list[str] = []
+    for tc in msg["tool_calls"]:
+        if not isinstance(tc, dict):
+            continue
+        tid = tc.get("id")
+        if isinstance(tid, str) and tid:
+            ids.append(tid)
+    return tuple(ids) if ids else None
+
+
+def _tool_use_ids_from_native_response(response: Any) -> tuple[str, ...] | None:
+    """Native ``tool_use`` block IDs from an Anthropic response (synthesis excluded)."""
+    tool_ids: list[str] = []
+    for block in getattr(response, "content", None) or []:
+        if getattr(block, "type", None) != "tool_use":
+            continue
+        tid = getattr(block, "id", None)
+        if isinstance(tid, str) and tid:
+            tool_ids.append(tid)
+    return tuple(tool_ids) if tool_ids else None
+
+
 def _inject_anthropic_thinking_blocks(
     messages: list[dict[str, Any]],
-    blocks_log: list[list[dict[str, Any]]],
+    blocks_by_turn: dict[tuple[str, ...], list[dict[str, Any]]],
 ) -> list[dict[str, Any]]:
-    """Attach prior-turn Anthropic thinking blocks before tool-call reconstruction."""
-    if not blocks_log:
+    """Attach prior-turn Anthropic thinking blocks keyed by tool-call identity."""
+    if not blocks_by_turn:
         return messages
     enriched: list[dict[str, Any]] = []
-    tool_turn_idx = 0
     for msg in messages:
         patched = dict(msg)
-        if (
-            msg.get("role") == "assistant"
-            and msg.get("tool_calls")
-            and tool_turn_idx < len(blocks_log)
-        ):
-            prior = blocks_log[tool_turn_idx]
-            if prior:
-                patched["anthropic_content_blocks"] = prior
-            tool_turn_idx += 1
+        key = _assistant_tool_turn_key(msg)
+        if key is not None:
+            blocks = blocks_by_turn.get(key)
+            if blocks:
+                patched["anthropic_content_blocks"] = blocks
         enriched.append(patched)
     return enriched
 
 
 def _forge_row_failure_origin(err: str | None, http_status: int | None) -> str | None:
-    if not err:
+    if not err and http_status is None:
         return None
-    err_s = str(err)
-    if "ToolArgParseError" in err_s:
-        return "grading"
     if isinstance(http_status, int) and http_status != 200:
         return "infra"
-    if err_s.startswith(("TimeoutError", "URLError", "ConnectionError", "OSError")):
-        return "infra"
+    if err:
+        err_s = str(err)
+        if "ToolArgParseError" in err_s:
+            return "grading"
+        if err_s.startswith(("TimeoutError", "URLError", "ConnectionError", "OSError")):
+            return "infra"
     if isinstance(http_status, int) and http_status == 200:
         return "grading"
-    return None
+    return "infra" if err else None
 
 
 def _run_stdlib_openai_forge(
@@ -1519,11 +1541,11 @@ def run_forge_area(
             self._thinking_style = thinking_style
             self._reasoning_effort = reasoning_effort
             self._thinking_budget_tokens = thinking_budget_tokens
-            self._thinking_blocks_log: list[list[dict[str, Any]]] = []
+            self._thinking_blocks_by_turn: dict[tuple[str, ...], list[dict[str, Any]]] = {}
 
         def reset_log(self) -> None:
             self.iteration_log.clear()
-            self._thinking_blocks_log.clear()
+            self._thinking_blocks_by_turn.clear()
 
         def _build_kwargs(  # type: ignore[override]
             self,
@@ -1532,7 +1554,7 @@ def run_forge_area(
             passthrough: dict[str, Any] | None = None,
             inbound_anthropic_body: dict[str, Any] | None = None,
         ) -> dict[str, Any]:
-            patched = _inject_anthropic_thinking_blocks(messages, self._thinking_blocks_log)
+            patched = _inject_anthropic_thinking_blocks(messages, self._thinking_blocks_by_turn)
             kwargs = super()._build_kwargs(patched, tools, passthrough, inbound_anthropic_body)
             # Mirrors _thinking.apply_thinking_style(style="anthropic"):
             # ``enabled``/``disabled`` blocks, budget_tokens only when thinking
@@ -1663,9 +1685,11 @@ def run_forge_area(
                 record["output"] = text_join
             record["tool_calls"] = tool_calls_out
 
-            thinking_blocks = _anthropic_blocks_from_response(response)
-            if thinking_blocks:
-                self._thinking_blocks_log.append(thinking_blocks)
+            tool_turn_key = _tool_use_ids_from_native_response(response)
+            if tool_turn_key is not None:
+                thinking_blocks = _anthropic_blocks_from_response(response)
+                if thinking_blocks:
+                    self._thinking_blocks_by_turn[tool_turn_key] = thinking_blocks
 
             self.iteration_log.append(record)
 

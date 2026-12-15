@@ -178,6 +178,10 @@ _TRANSPORT_EXCEPTION_PREFIXES: tuple[str, ...] = (
 
 def _infer_failure_origin(row: dict[str, Any]) -> str:
     """Classify a failed row as infrastructure vs model-side grading."""
+    status = row.get("http_status")
+    if isinstance(status, int) and status != 200:
+        return "infra"
+
     explicit = row.get("failure_origin")
     if explicit in ("infra", "grading"):
         return explicit
@@ -185,11 +189,6 @@ def _infer_failure_origin(row: dict[str, Any]) -> str:
     err = str(row.get("error") or "")
     err_lower = err.lower()
     err_compact = err_lower.replace("_", "").replace(" ", "")
-    status = row.get("http_status")
-
-    if isinstance(status, int) and status != 200:
-        return "infra"
-
     if err:
         exc_name = err.split(":", 1)[0].strip()
         if exc_name in _TRANSPORT_EXCEPTION_PREFIXES:
@@ -224,12 +223,14 @@ def _classify_infra_failure(row: dict[str, Any]) -> tuple[str, str]:
     """Map infra failures to the seven canonical ``failure_reason`` enum values."""
     err = str(row.get("error") or "").lower()
     status = row.get("http_status")
+    if isinstance(status, int) and status in (429, 500, 502, 503, 504):
+        return "failed", "no_slot_or_router_error"
+    if isinstance(status, int) and status in (401, 402, 403):
+        return "failed", "other"
     if "context" in err or "too long" in err or "max_ctx" in err:
         return "failed", "context_out"
     if (
         isinstance(status, int)
-        and status in (429, 500, 502, 503, 504)
-        or isinstance(status, int)
         and status >= 500
         or "rate limit" in err
         or "429" in err
@@ -360,7 +361,7 @@ def _phase2_export(
                 "metadata": {
                     "grader_version": __version__,
                     "thinking_style": row_style,
-                    "think": think,
+                    "think": r.get("think") if r.get("think") is not None else think,
                     "quant": None,
                     "host": None,
                     "axes": None,

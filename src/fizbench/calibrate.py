@@ -398,15 +398,27 @@ def coverage_power_cap(present_axes: Sequence[str] | Mapping[str, Any]) -> int:
 _WEAK_CORE_AXIS_THRESHOLD_EXACT = Fraction(60, 1)
 
 
+def _rational_decimal_digits(numerator: int, denominator: int, max_digits: int) -> str:
+    """Expand a fractional remainder to decimal digits via exact ``divmod``."""
+    digits: list[str] = []
+    rem = numerator
+    for _ in range(max_digits):
+        rem *= 10
+        digit, rem = divmod(rem, denominator)
+        digits.append(str(digit))
+        if rem == 0:
+            break
+    return "".join(digits).rstrip("0")
+
+
 def _format_weak_axis_pct(pct: float | Fraction) -> str:
     """Display a sub-60% axis score without rounding up to ``60``."""
-    val = float(_as_fraction(pct))
-    if val >= 60.0:
-        return f"{val:.2f}"
-    text = f"{val:.6f}".rstrip("0").rstrip(".")
-    if text and float(text) >= 60.0:
-        text = f"{math.floor(val * 10000) / 10000:.4f}".rstrip("0").rstrip(".")
-    return text or "0"
+    frac = _as_fraction(pct)
+    whole, rem = divmod(frac.numerator, frac.denominator)
+    if rem == 0:
+        return str(whole)
+    digits = _rational_decimal_digits(rem, frac.denominator, 20)
+    return f"{whole}.{digits}" if digits else str(whole)
 
 
 def _weak_core_axis_failures(
@@ -484,10 +496,10 @@ class CalibrationSummary:
     cap_reasons: tuple[str, ...] = ()
     #: Unrounded composite Quality behind :attr:`quality`; thresholds are
     #: evaluated on this value, never on the 1-decimal display rounding.
-    quality_raw: float = 0.0
+    quality_raw: Fraction = field(default_factory=lambda: Fraction(0))
     #: Unrounded per-area percentages behind :attr:`benchmarks`; never emitted
     #: into manifest v5 patches (display rounding applies at emission only).
-    benchmarks_raw: dict[str, float] = field(default_factory=dict)
+    benchmarks_raw: dict[str, Fraction] = field(default_factory=dict)
 
     @property
     def axis_coverage(self) -> float:
@@ -513,10 +525,10 @@ def summarize_group(areas: Mapping[str, Sequence[int]]) -> CalibrationSummary:
     """
     benchmarks_exact = _percent_benchmarks_exact(areas)
     quality_exact = _composite_quality_exact(benchmarks_exact)
-    benchmarks_raw = {area: float(pct) for area, pct in benchmarks_exact.items()}
-    quality_raw = float(quality_exact)
-    quality = round(quality_raw, 1)
-    benchmarks = {area: round(pct, 1) for area, pct in benchmarks_raw.items()}
+    benchmarks_raw = dict(benchmarks_exact)
+    quality_raw = quality_exact
+    quality = round(float(quality_exact), 1)
+    benchmarks = {area: round(float(pct), 1) for area, pct in benchmarks_exact.items()}
     present = sum(1 for area in benchmarks if area in AREA_WEIGHTS)
     _power, raw_power, power_cap, cap_reasons = compute_power(quality_exact, benchmarks_exact)
     return CalibrationSummary(
@@ -551,8 +563,8 @@ def build_patch(
     swe_bench_verified: float | None = None,
     live_code_bench: bool | None = None,
     axes_present: int | None = None,
-    quality_raw: float | None = None,
-    benchmarks_raw: Mapping[str, float] | None = None,
+    quality_raw: float | Fraction | None = None,
+    benchmarks_raw: Mapping[str, float | Fraction] | None = None,
 ) -> dict[str, Any]:
     """Build one manifest v5 per-model patch entry (calibration data only).
 

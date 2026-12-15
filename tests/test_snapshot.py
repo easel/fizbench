@@ -151,7 +151,11 @@ def test_snapshot_level0_writes_required_files(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host_info_file: Path
 ) -> None:
     """level0 runs smoke only — dir contains the identity trio + summary + reproducer."""
-    monkeypatch.setattr(snapshot, "_fetch_props", lambda url, timeout_s=10.0: _fake_props())
+    monkeypatch.setattr(
+        snapshot,
+        "_fetch_props",
+        lambda url, timeout_s=10.0, auth_header="", **kwargs: _fake_props(),
+    )
     monkeypatch.setattr(snapshot, "list_models", lambda url, auth_header="": (None, []))
     areas_written: list[str] = []
     _stub_area_runners(monkeypatch, areas_written)
@@ -211,7 +215,9 @@ def test_snapshot_baselines_flag_requires_level3(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host_info_file: Path
 ) -> None:
     """``--baselines`` is a guard: anything below level3 exits nonzero."""
-    monkeypatch.setattr(snapshot, "_fetch_props", lambda url, timeout_s=10.0: {})
+    monkeypatch.setattr(
+        snapshot, "_fetch_props", lambda url, timeout_s=10.0, auth_header="", **kwargs: {}
+    )
     monkeypatch.setattr(snapshot, "list_models", lambda url, auth_header="": (None, []))
     rc = snapshot.main(
         [
@@ -235,7 +241,11 @@ def test_snapshot_default_name_is_stable_for_same_config(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host_info_file: Path
 ) -> None:
     """Auto-naming: same config → same dir name (modulo wall-clock date)."""
-    monkeypatch.setattr(snapshot, "_fetch_props", lambda url, timeout_s=10.0: _fake_props())
+    monkeypatch.setattr(
+        snapshot,
+        "_fetch_props",
+        lambda url, timeout_s=10.0, auth_header="", **kwargs: _fake_props(),
+    )
     monkeypatch.setattr(snapshot, "list_models", lambda url, auth_header="": (None, []))
     _stub_area_runners(monkeypatch, [])
 
@@ -272,10 +282,14 @@ def test_snapshot_default_name_branches_on_config_change(
     _stub_area_runners(monkeypatch, [])
     monkeypatch.setattr(snapshot, "list_models", lambda url, auth_header="": (None, []))
 
-    def props_a(url: str, timeout_s: float = 10.0) -> dict[str, Any]:
+    def props_a(
+        url: str, timeout_s: float = 10.0, auth_header: str = "", **kwargs: Any
+    ) -> dict[str, Any]:
         return _fake_props()
 
-    def props_b(url: str, timeout_s: float = 10.0) -> dict[str, Any]:
+    def props_b(
+        url: str, timeout_s: float = 10.0, auth_header: str = "", **kwargs: Any
+    ) -> dict[str, Any]:
         d = _fake_props()
         d["runtime"]["budget"] = 12  # different config
         return d
@@ -315,7 +329,11 @@ def test_snapshot_level1_runs_full_area_set(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host_info_file: Path
 ) -> None:
     """level1 dispatches all five areas through the area-runner stub."""
-    monkeypatch.setattr(snapshot, "_fetch_props", lambda url, timeout_s=10.0: _fake_props())
+    monkeypatch.setattr(
+        snapshot,
+        "_fetch_props",
+        lambda url, timeout_s=10.0, auth_header="", **kwargs: _fake_props(),
+    )
     monkeypatch.setattr(snapshot, "list_models", lambda url, auth_header="": (None, []))
     areas_written: list[str] = []
     _stub_area_runners(monkeypatch, areas_written)
@@ -387,7 +405,11 @@ def test_snapshot_writes_host_block_from_props(
         "collector": "lucebox.sh",
         "collected_at": "2026-05-28T20:31:42Z",
     }
-    monkeypatch.setattr(snapshot, "_fetch_props", lambda url, timeout_s=10.0: props_with_host)
+    monkeypatch.setattr(
+        snapshot,
+        "_fetch_props",
+        lambda url, timeout_s=10.0, auth_header="", **kwargs: props_with_host,
+    )
     monkeypatch.setattr(snapshot, "list_models", lambda url, auth_header="": (None, []))
     areas_written: list[str] = []
     _stub_area_runners(monkeypatch, areas_written)
@@ -429,7 +451,11 @@ def test_snapshot_writes_host_block_client_fallback_when_props_lacks_host(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host_info_file: Path
 ) -> None:
     """``/props`` present but no ``host`` block → client-fallback probe used + tagged."""
-    monkeypatch.setattr(snapshot, "_fetch_props", lambda url, timeout_s=10.0: _fake_props())
+    monkeypatch.setattr(
+        snapshot,
+        "_fetch_props",
+        lambda url, timeout_s=10.0, auth_header="", **kwargs: _fake_props(),
+    )
     monkeypatch.setattr(snapshot, "list_models", lambda url, auth_header="": (None, []))
     _stub_area_runners(monkeypatch, [])
 
@@ -469,11 +495,32 @@ def test_snapshot_writes_host_block_client_fallback_when_props_lacks_host(
     assert smoke_payload["host"]["source"] == "client-fallback"
 
 
+def test_snapshot_fetch_props_sends_auth_header_before_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, str] = {}
+
+    def fake_urlopen(req, timeout=None):
+        captured["authorization"] = req.get_header("Authorization") or ""
+        resp = type("Resp", (), {})()
+        resp.read = lambda: json.dumps(_fake_props()).encode()
+        resp.status = 200
+        ctx = type("Ctx", (), {"__enter__": lambda s: resp, "__exit__": lambda s, *a: False})()
+        return ctx
+
+    monkeypatch.setattr(snapshot.urllib.request, "urlopen", fake_urlopen)
+    props = snapshot._fetch_props("http://127.0.0.1:8080", auth_header="Bearer secret-token")
+    assert props
+    assert captured["authorization"] == "Bearer secret-token"
+
+
 def test_snapshot_writes_host_block_unknown_when_no_props(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host_info_file: Path
 ) -> None:
     """``/props`` missing entirely (remote/OpenRouter) → still emit a client-fallback host block."""
-    monkeypatch.setattr(snapshot, "_fetch_props", lambda url, timeout_s=10.0: {})
+    monkeypatch.setattr(
+        snapshot, "_fetch_props", lambda url, timeout_s=10.0, auth_header="", **kwargs: {}
+    )
     monkeypatch.setattr(snapshot, "list_models", lambda url, auth_header="": (None, []))
     _stub_area_runners(monkeypatch, [])
 
@@ -505,7 +552,11 @@ def test_snapshot_longctx_skips_above_props_max_ctx(
     """P1-3: snapshot threads /props max_ctx (and --max-ctx) into longctx skipped_ctx_limit."""
     from fizbench.areas import longctx
 
-    monkeypatch.setattr(snapshot, "_fetch_props", lambda url, timeout_s=10.0: {"n_ctx": 32768})
+    monkeypatch.setattr(
+        snapshot,
+        "_fetch_props",
+        lambda url, timeout_s=10.0, auth_header="", **kwargs: {"n_ctx": 32768},
+    )
     monkeypatch.setattr(
         snapshot, "list_models", lambda url, auth_header="": ("mock-model", ["mock-model"])
     )
