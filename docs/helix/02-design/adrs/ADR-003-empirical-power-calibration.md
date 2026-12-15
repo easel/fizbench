@@ -32,12 +32,14 @@ to `fizeau`'s encapsulated model-selection/routing catalog (`modelcatalog` /
 `catalogdist` / `models.yaml`)**, with zero dependency on `fizeau` agent
 wrappers:
 
-1. **Five capability axes (normalized `[0.0, 1.0]` from `grader_version`-pinned runs)**:
+1. **Six core capability axes (normalized `[0.0, 1.0]` from `grader_version`-pinned
+   runs; these are exactly `fizbench.calibrate.CORE_AXES`)**:
    - `reasoning` (`ds4-eval`)
    - `coding` (`code-exec` unit-test execution)
    - `long_context` (`longctx` 32k–256k needle/fact recall)
    - `tool_use` (`forge` over OpenAI & Anthropic)
    - `agent_loop` (harness-agnostic Phase 2 tasks: `fizeau` native `fiz bench`, AGP, `herdr`, `orca`, `omnigent`)
+   - `math` (grade-school math word problems, e.g. `gsm8k`)
 2. **Operational & efficiency telemetry attached alongside `Quality` / `Power`**
    (never pooled into capability scores): `ttft_seconds`, `decode_tokens_per_sec`,
    `cached_read_tokens` hit ratio, and `reasoning_tokens` efficiency.
@@ -64,6 +66,14 @@ non-linear ladder instead of the legacy linear `floor(q/10)+1` mapping:
 `>=94 → 10`, `>=88 → 9`, `>=82 → 8`, `>=75 → 7`, `>=65 → 6`, `>=55 → 5`,
 `>=45 → 4`, `>=35 → 3`, `>=25 → 2`, else `1`.
 
+**Unrounded threshold evaluation.** All threshold checks — the `<60.0%`
+weak-axis guard below and every `quality_to_raw_power` ladder rung above —
+evaluate **unrounded** per-area percentages and the **unrounded** composite
+Quality. The 1-decimal rounding (`round(v, 1)`) is applied only when emitting
+display metrics (e.g. `power_provenance.benchmarks`, summary `quality`), so a
+score like `59.96%` can display as `60.0` yet still trip the weak-axis guard,
+and a composite of `93.96%` stays raw tier 9 even though it displays as `94.0`.
+
 Final Power is `min(raw_power, coverage_cap, weak_axis_cap)`:
 
 - **Axis-coverage ceilings.** Single-axis runs cap at Power 5. Without
@@ -74,14 +84,32 @@ Final Power is `min(raw_power, coverage_cap, weak_axis_cap)`:
   ≥ 4 axes cap at 10 only when both `coding` and `tool_use` are verified,
   otherwise 9.
 - **Weak core-axis guard.** Any present `coding`, `tool_use`, or `agent_loop`
-  axis scoring below 60% pins Power at ≤ 6, so high needle/recall scores cannot
-  mask broken code execution or tool use.
+  axis scoring below 60% (unrounded) pins Power at ≤ 6, so high needle/recall
+  scores cannot mask broken code execution or tool use.
+
+Canonical `CORE_AXES` handling differs by layer, deliberately:
+
+- `coverage_power_cap` intersects present axes with canonical `CORE_AXES`, so
+  unknown/custom benchmark areas never inflate the coverage count or lift a run
+  into a higher cap.
+- The Python Quality API (`compute_quality` / `compute_power`) weights known
+  areas per the table above and falls back to a default weight of `1.0` for
+  unknown/custom areas, so custom-area evidence still contributes to composite
+  Quality.
+- The CLI drops non-canonical areas during aggregation (`--area`/`--areas`
+  selection plus `normalize_area` mapping): rows whose area is not a known
+  alias never enter calibration groups at all.
 
 Active ceilings surface concisely in `power_provenance.override_reason`
 (alongside the `local_free` cap-lift explanation and the partial-coverage note).
 The diagnostics (`raw_power`, `power_cap`, `cap_reasons`) stay Python-side on
 `CalibrationSummary` only; the manifest v5 field allowlists are unchanged, so
-zero extra keys ever enter emitted JSON/YAML patches.
+zero extra keys ever enter emitted JSON/YAML patches. `grader_version` clash
+checking is likewise scoped per `(group, area)` on incoming CONTRACT-003
+evidence rows — distinct areas naturally ship distinct grader versions, and a
+clash raises only within one model variant × area bucket — while the emitted
+manifest v5 YAML patches keep the strict v5 schema fields only (zero extra
+fields).
 
 ## Why We Chose This
 

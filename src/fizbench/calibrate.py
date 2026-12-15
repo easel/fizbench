@@ -280,18 +280,36 @@ def aggregate_results(
     return groups
 
 
-def compute_quality(areas: Mapping[str, Sequence[int]]) -> tuple[float, dict[str, float]]:
-    """Weighted composite Quality ``0.0–100.0`` plus per-area percent benchmarks."""
-    benchmarks = {
-        area: round(100.0 * passed / total, 1)
-        for area, (passed, total) in sorted(areas.items())
-        if total > 0
+def _percent_benchmarks_unrounded(areas: Mapping[str, Sequence[int]]) -> dict[str, float]:
+    """Per-area percent benchmarks **before** 1-decimal display rounding.
+
+    Threshold evaluations (weak core-axis guard, ``quality_to_raw_power`` ladder)
+    must see these unrounded values so display rounding can never flip a tier or
+    mask a sub-threshold score (ADR-003 empirical calibration).
+    """
+    return {
+        area: 100.0 * passed / total for area, (passed, total) in sorted(areas.items()) if total > 0
     }
+
+
+def _composite_quality_unrounded(benchmarks: Mapping[str, float]) -> float:
+    """Weighted composite Quality from **unrounded** per-area percentages."""
     if not benchmarks:
-        return 0.0, benchmarks
+        return 0.0
     weight_sum = sum(AREA_WEIGHTS.get(a, 1.0) for a in benchmarks)
-    quality = sum(benchmarks[a] * AREA_WEIGHTS.get(a, 1.0) for a in benchmarks) / weight_sum
-    return round(quality, 1), benchmarks
+    return sum(pct * AREA_WEIGHTS.get(a, 1.0) for a, pct in benchmarks.items()) / weight_sum
+
+
+def compute_quality(areas: Mapping[str, Sequence[int]]) -> tuple[float, dict[str, float]]:
+    """Weighted composite Quality ``0.0–100.0`` plus per-area percent benchmarks.
+
+    Display values are rounded to 1 decimal here; threshold-driven consumers
+    (Power ladders, weak-axis guards) evaluate the unrounded values via
+    :func:`summarize_group` / :func:`build_patch` instead.
+    """
+    raw = _percent_benchmarks_unrounded(areas)
+    quality = _composite_quality_unrounded(raw)
+    return round(quality, 1), {area: round(pct, 1) for area, pct in raw.items()}
 
 
 #: Tiered non-linear Quality → raw Power ladder (P4A-2), highest tier first;
@@ -399,7 +417,9 @@ def compute_power(
     if cov_cap < raw_power:
         reasons.append(_coverage_cap_reason(set(benchmarks) & set(CORE_AXES), cov_cap))
     if weak:
-        detail = ", ".join(f"{area} {pct}% < {WEAK_CORE_AXIS_THRESHOLD:.0f}%" for area, pct in weak)
+        detail = ", ".join(
+            f"{area} {pct:g}% < {WEAK_CORE_AXIS_THRESHOLD:.0f}%" for area, pct in weak
+        )
         reasons.append(CAP_REASON_WEAK_CORE.format(detail=detail, cap=WEAK_CORE_POWER_CAP))
     cap = min(cov_cap, weak_cap)
     return min(raw_power, cap), raw_power, cap, tuple(reasons)
@@ -424,6 +444,12 @@ class CalibrationSummary:
     power_cap: int = 10
     #: Active cap reasons; never emitted into manifest v5 patches.
     cap_reasons: tuple[str, ...] = ()
+    #: Unrounded composite Quality behind :attr:`quality`; thresholds are
+    #: evaluated on this value, never on the 1-decimal display rounding.
+    quality_raw: float = 0.0
+    #: Unrounded per-area percentages behind :attr:`benchmarks`; never emitted
+    #: into manifest v5 patches (display rounding applies at emission only).
+    benchmarks_raw: dict[str, float] = field(default_factory=dict)
 
     @property
     def axis_coverage(self) -> float:
@@ -441,10 +467,18 @@ class CalibrationSummary:
 
 
 def summarize_group(areas: Mapping[str, Sequence[int]]) -> CalibrationSummary:
-    """Quality/benchmarks plus explicit ``axis_coverage`` for one calibration group."""
-    quality, benchmarks = compute_quality(areas)
+    """Quality/benchmarks plus explicit ``axis_coverage`` for one calibration group.
+
+    Power thresholds (tiered ladder, weak core-axis guard) evaluate the
+    **unrounded** percentages and composite Quality; 1-decimal rounding is
+    applied only to the emitted display fields ``quality``/``benchmarks``.
+    """
+    benchmarks_raw = _percent_benchmarks_unrounded(areas)
+    quality_raw = _composite_quality_unrounded(benchmarks_raw)
+    quality = round(quality_raw, 1)
+    benchmarks = {area: round(pct, 1) for area, pct in benchmarks_raw.items()}
     present = sum(1 for area in benchmarks if area in AREA_WEIGHTS)
-    _power, raw_power, power_cap, cap_reasons = compute_power(quality, benchmarks)
+    _power, raw_power, power_cap, cap_reasons = compute_power(quality_raw, benchmarks_raw)
     return CalibrationSummary(
         quality=quality,
         benchmarks=benchmarks,
@@ -453,6 +487,8 @@ def summarize_group(areas: Mapping[str, Sequence[int]]) -> CalibrationSummary:
         raw_power=raw_power,
         power_cap=power_cap,
         cap_reasons=cap_reasons,
+        quality_raw=quality_raw,
+        benchmarks_raw=benchmarks_raw,
     )
 
 
@@ -475,6 +511,8 @@ def build_patch(
     swe_bench_verified: float | None = None,
     live_code_bench: bool | None = None,
     axes_present: int | None = None,
+    quality_raw: float | None = None,
+    benchmarks_raw: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """Build one manifest v5 per-model patch entry (calibration data only).
 
@@ -487,12 +525,18 @@ def build_patch(
     enter the patch. ``axes_present`` (number of core benchmark axes covered by
     this run) records explicit partial-coverage context when fewer than all
     :data:`CORE_AXES` are present; the v5 field allowlist itself stays strict.
+    When ``quality_raw``/``benchmarks_raw`` are supplied (from
+    :func:`summarize_group`), Power thresholds evaluate those **unrounded**
+    values; the emitted ``power_provenance.benchmarks`` display values stay
+    1-decimal rounded regardless.
     """
     if cost_input_per_m is None and deployment_class == "local_free":
         cost_input_per_m = 0.0
     if cost_output_per_m is None and deployment_class == "local_free":
         cost_output_per_m = 0.0
-    power, _raw_power, _power_cap, cap_reasons = compute_power(quality, benchmarks)
+    eval_quality = quality if quality_raw is None else quality_raw
+    eval_benchmarks = benchmarks if benchmarks_raw is None else benchmarks_raw
+    power, _raw_power, _power_cap, cap_reasons = compute_power(eval_quality, eval_benchmarks)
     reason_parts: list[str] = list(cap_reasons)
     if deployment_class == "local_free" and power >= 7:
         reason_parts.append(OVERRIDE_REASON_LOCAL_FREE)
@@ -798,6 +842,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 cost_output_per_m=args.cost_output_per_m,
                 benchmark_as_of=args.as_of,
                 axes_present=summary.axes_present,
+                quality_raw=summary.quality_raw,
+                benchmarks_raw=summary.benchmarks_raw,
             )
         )
     manifest = build_manifest(patches, catalog_version=args.catalog_version)

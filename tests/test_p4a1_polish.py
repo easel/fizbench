@@ -494,6 +494,37 @@ def test_code_exec_real_solution_still_parses_and_passes() -> None:
     assert res["format_pass"] is True
 
 
+def test_code_exec_comment_only_candidate_is_syntax_error_not_format_pass() -> None:
+    """Item 152 sol S2 / Finding #6: prose-after-comment injection must not
+    trim down to a comment-only fragment that parses but carries zero code."""
+    prompt = 'def three() -> int:\n    """Return three."""\n'
+    test_code = "def check(candidate):\n    assert candidate() == 3\n"
+    res = grade_code_exec(
+        prompt,
+        "    # comment\n    I would return three.",
+        test_code=test_code,
+        entry_point="three",
+        kind="code-exec",
+    )
+    assert res["status"] == "syntax_error"
+    assert res["given"] == "syntax_error"
+    assert res["pass"] is False
+    assert res["format_pass"] is False
+    assert res["exec_wall_ms"] == 0.0  # never reached execution
+
+    # Positive control: a valid ``return 3`` continuation still passes.
+    ok = grade_code_exec(
+        prompt,
+        "    return 3",
+        test_code=test_code,
+        entry_point="three",
+        kind="code-exec",
+    )
+    assert ok["status"] == "passed"
+    assert ok["pass"] is True
+    assert ok["format_pass"] is True
+
+
 # ---------------------------------------------------------------------------
 # I. Item 152 sol S1 / F3 — grading misses vs infrastructure failures
 # ---------------------------------------------------------------------------

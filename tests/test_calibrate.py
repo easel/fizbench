@@ -887,3 +887,58 @@ def test_emitted_patches_have_zero_schema_additions_and_no_leaks():
     leaked["patches"][0]["power_provenance"]["reasoning_content"] = "trace"
     with pytest.raises(ValueError):
         validate_calibration_patch(leaked)
+
+
+# ── Slice S2 (Finding #5): thresholds evaluate unrounded percentages ────────
+
+
+def test_weak_axis_guard_trips_on_unrounded_below_sixty_despite_display_rounding():
+    # coding 59.96% displays as 60.0 but must still trip the weak-axis guard.
+    summary = _single_group_summary(
+        [
+            _scored_row("code-exec", 5996, 10000),  # coding 59.96%
+            _scored_row("agent_loop", 1000, 1000),
+            _scored_row("forge", 1000, 1000),
+            _scored_row("ds4-eval", 1000, 1000),
+        ]
+    )
+    assert summary.benchmarks["coding"] == 60.0  # display rounding hides the dip
+    assert summary.power_cap == 6
+    expected_weak_reason = CAP_REASON_WEAK_CORE.format(detail="coding 59.96% < 60%", cap=6)
+    assert expected_weak_reason in summary.cap_reasons
+    patch = build_patch(
+        "m",
+        quality=summary.quality,
+        benchmarks=summary.benchmarks,
+        catalog_version="2026-12-14",
+        axes_present=summary.axes_present,
+        quality_raw=summary.quality_raw,
+        benchmarks_raw=summary.benchmarks_raw,
+    )
+    assert patch["power"] == 6
+    assert expected_weak_reason in patch["power_provenance"]["override_reason"]
+    # Display emission stays rounded even though thresholds saw 59.96.
+    assert patch["power_provenance"]["benchmarks"]["coding"] == 60.0
+
+
+def test_weak_axis_guard_does_not_trip_at_exactly_sixty():
+    summary = _single_group_summary(
+        [
+            _scored_row("code-exec", 6000, 10000),  # coding 60.00%
+            _scored_row("agent_loop", 1000, 1000),
+            _scored_row("forge", 1000, 1000),
+            _scored_row("ds4-eval", 1000, 1000),
+        ]
+    )
+    assert summary.benchmarks["coding"] == 60.0
+    assert not any("weak core axis" in reason for reason in summary.cap_reasons)
+    assert summary.power_cap == 10
+
+
+def test_composite_quality_tier_uses_unrounded_value_not_display_rounding():
+    # Weighted composite 93.96% displays as 94.0 but must stay raw tier 9.
+    summary = summarize_group({"reasoning": [9396, 10000]})
+    assert summary.quality == 94.0  # display rounding crosses the tier boundary
+    assert quality_to_raw_power(round(summary.quality, 1)) == 10  # what rounding would give
+    assert summary.raw_power == 9  # unrounded 93.96 keeps tier 9
+    assert quality_to_raw_power(93.96) == 9

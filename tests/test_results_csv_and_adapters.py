@@ -282,6 +282,36 @@ def test_task_result_to_row_accepted_at_first_review(
     assert row.accepted_at_first_review == expected_first
 
 
+@pytest.mark.parametrize(
+    ("passed", "failure_reason", "review_rounds", "job_kind", "expected_outcome", "expected_first"),
+    [
+        # Review jobs always emit "na", regardless of outcome.
+        (False, "test_or_ci_failure", 1, "review", "rejected", "na"),
+        (True, None, 0, "review", "accepted", "na"),
+        (False, "context_out", 0, "review", "failed", "na"),
+        # Work jobs: missing review_rounds stays "" (unknown), never fabricated.
+        (True, None, None, "work", "accepted", ""),
+        (True, None, 0, "work", "accepted", "yes"),
+        (True, None, 1, "work", "accepted", "no"),
+        (False, "test_or_ci_failure", None, "work", "rejected", "no"),
+        (False, "context_out", None, "work", "failed", "na"),
+    ],
+)
+def test_task_result_to_row_accepted_at_first_review_precedence(
+    passed, failure_reason, review_rounds, job_kind, expected_outcome, expected_first
+):
+    """Item 152 sol S2 / Finding #7: ``job_kind == "review"`` wins over outcome,
+    and accepted work rows with missing ``review_rounds`` stay "" not "yes"."""
+    result = TaskResult(
+        passed=passed,
+        failure_reason=failure_reason,
+        review_rounds=review_rounds,
+    )
+    row = task_result_to_row(result, model="m", host="h", job_kind=job_kind)
+    assert row.outcome == expected_outcome
+    assert row.accepted_at_first_review == expected_first
+
+
 def test_nonzero_exit_fails_closed():
     adapter = SubprocessJsonlAdapter(build_command=lambda req: ["false"], harness="herdr")
     with pytest.raises(AdapterError, match="non-zero"):

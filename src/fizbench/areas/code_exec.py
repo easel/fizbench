@@ -11,6 +11,7 @@ Stdlib-only — zero third-party runtime dependencies.
 from __future__ import annotations
 
 import ast
+import io
 import math
 import os
 import re
@@ -19,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tokenize
 from collections.abc import Callable
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -31,6 +33,39 @@ GRADER_VERSION = 3
 DEFAULT_EXEC_TIMEOUT_S = 5.0
 
 _FENCE_RE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
+
+#: Token types carrying no executable code (item 152 sol S2 / Finding #6).
+_NON_CODE_TOKEN_TYPES = frozenset(
+    {
+        tokenize.COMMENT,
+        tokenize.NL,
+        tokenize.NEWLINE,
+        tokenize.INDENT,
+        tokenize.DEDENT,
+        tokenize.ENCODING,
+        tokenize.ENDMARKER,
+    }
+)
+
+
+def _fragment_has_code(fragment: str) -> bool:
+    """True when ``fragment`` holds at least one meaningful non-comment token.
+
+    Comment-only completions (e.g. an indented ``# comment`` line followed by
+    invalid prose that trims away) would otherwise assemble into a
+    parseable-but-codeless program and grade ``wrong_answer`` with
+    ``format_pass=True``. Tokens raising ``tokenize.TokenError``/
+    ``IndentationError`` mid-fragment are treated leniently: real code seen
+    before the error still counts, so truncated genuine code keeps flowing
+    through normal compilation / ``syntax_error`` grading.
+    """
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(fragment).readline):
+            if tok.type not in _NON_CODE_TOKEN_TYPES:
+                return True
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        pass
+    return False
 
 
 def _strip_markdown_fences(text: str) -> str:
@@ -87,7 +122,7 @@ def _assemble_program(
         lines = cleaned.splitlines(keepends=True)
         for trim in range(min(32, len(lines)) + 1):
             cand = "".join(lines[: len(lines) - trim]) if trim else cleaned
-            if cand.strip() and _try_parse(cand):
+            if cand.strip() and _try_parse(cand) and _fragment_has_code(cand):
                 # If prompt has header imports/helpers and candidate lacks them,
                 # check if prompt + candidate is cleaner or standalone works.
                 if re.search(
@@ -109,6 +144,12 @@ def _assemble_program(
         # silently grading the bare prompt stub as ``wrong_answer`` with
         # ``format_pass=True`` (item 152 P4A-1 extraction fix).
         if not candidate.strip():
+            continue
+        # Reject comment-only/whitespace fragments (item 152 sol S2 / Finding
+        # #6): they parse fine but carry zero code, so assembling them would
+        # misclassify a codeless completion as ``wrong_answer`` with
+        # ``format_pass=True`` instead of ``syntax_error``.
+        if not _fragment_has_code(candidate):
             continue
         for sep in ("", " ", "\n"):
             joined = prompt + sep + candidate
