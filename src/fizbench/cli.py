@@ -223,11 +223,11 @@ def _classify_infra_failure(row: dict[str, Any]) -> tuple[str, str]:
     """Map infra failures to the seven canonical ``failure_reason`` enum values."""
     err = str(row.get("error") or "").lower()
     status = row.get("http_status")
-    if isinstance(status, int) and status in (429, 500, 502, 503, 504):
+    if status == 429 or (isinstance(status, int) and 500 <= status <= 599):
         return "failed", "no_slot_or_router_error"
     if isinstance(status, int) and status in (401, 402, 403):
         return "failed", "other"
-    if "context" in err or "too long" in err or "max_ctx" in err:
+    if row.get("context_overflow") or ("context" in err or "too long" in err or "max_ctx" in err):
         return "failed", "context_out"
     if (
         isinstance(status, int)
@@ -361,7 +361,7 @@ def _phase2_export(
                 "metadata": {
                     "grader_version": __version__,
                     "thinking_style": row_style,
-                    "think": r.get("think") if r.get("think") is not None else think,
+                    "think": r.get("think") if isinstance(r.get("think"), bool) else think,
                     "quant": None,
                     "host": None,
                     "axes": None,

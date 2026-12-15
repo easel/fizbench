@@ -475,12 +475,17 @@ def _openai_post_chat(
             status = int(getattr(resp, "status", 200) or 200)
     except urllib.error.HTTPError as exc:
         wall = round(_time.perf_counter() - t0, 4)
-        detail = ""
+        reason = getattr(exc, "reason", "") or "HTTP Error"
+        context_overflow = False
         try:
-            detail = exc.read().decode("utf-8", errors="replace")[:300]
+            sample = exc.read(4096)
+            if sample and exc.code in (400, 413, 422):
+                body_lower = sample.decode("utf-8", errors="replace").lower()
+                if "context" in body_lower or "too long" in body_lower or "max_ctx" in body_lower:
+                    context_overflow = True
         except Exception:
-            detail = str(exc)
-        raise _OpenAIHTTPError(exc.code, detail or str(exc), wall) from exc
+            pass
+        raise _OpenAIHTTPError(exc.code, reason, wall, context_overflow=context_overflow) from exc
     except Exception as exc:
         wall = round(_time.perf_counter() - t0, 4)
         raise _OpenAITransportError(f"{type(exc).__name__}: {exc}", wall) from exc
@@ -489,10 +494,18 @@ def _openai_post_chat(
 
 
 class _OpenAIHTTPError(RuntimeError):
-    def __init__(self, status_code: int, message: str, wall_s: float) -> None:
-        super().__init__(f"HTTP {status_code}: {message}")
+    def __init__(
+        self,
+        status_code: int,
+        reason: str,
+        wall_s: float,
+        *,
+        context_overflow: bool = False,
+    ) -> None:
+        super().__init__(f"HTTP {status_code}: {reason}")
         self.status_code = status_code
         self.wall_s = wall_s
+        self.context_overflow = context_overflow
 
 
 class _OpenAITransportError(RuntimeError):
@@ -744,6 +757,8 @@ def _run_stdlib_openai_forge(
                 record["wall_s"] = exc.wall_s
                 record["http_status"] = exc.status_code
                 record["error"] = str(exc)
+                if exc.context_overflow:
+                    record["context_overflow"] = True
                 iterations.append(record)
                 err = str(exc)
                 break
@@ -864,6 +879,8 @@ def _run_stdlib_openai_forge(
         }
         if failure_origin is not None:
             row_out["failure_origin"] = failure_origin
+        if iterations and iterations[-1].get("context_overflow"):
+            row_out["context_overflow"] = True
         rows.append(row_out)
 
     return rows, {
@@ -1334,6 +1351,8 @@ def run_forge_area(
                     record["wall_s"] = exc.wall_s
                     record["http_status"] = exc.status_code
                     record["error"] = str(exc)
+                    if exc.context_overflow:
+                        record["context_overflow"] = True
                     self.iteration_log.append(record)
                     raise BackendError(exc.status_code, str(exc)) from exc
                 except _OpenAITransportError as exc:
@@ -1385,6 +1404,7 @@ def run_forge_area(
                             tool=c["name"],
                             args=dict(c["arguments"]),
                             reasoning=reasoning if i == 0 else None,
+                            call_id=c.get("id"),
                         )
                         for i, c in enumerate(calls)
                     ]
@@ -1434,29 +1454,37 @@ def run_forge_area(
                 n_pass += 1
             iterations = list(client.iteration_log)
             agg = _aggregate_forge_telemetry(iterations)
-            rows.append(
-                {
-                    "case_id": sc.name,
-                    "source": "forge-openai",
-                    "kind": "forge-scenario",
-                    "transport": "openai",
-                    "think": bool(think),
-                    "thinking_style": resolved_style,
-                    "pass": graded_pass,
-                    "graded": {
-                        "pass": graded_pass,
-                        "given": getattr(res, "error_type", None) or "ok",
-                        "correct": "no error_type",
-                        "status": "passed" if graded_pass else "failed",
-                    },
-                    "wall_seconds": wall,
-                    "iterations": iterations,
-                    **agg,
-                    "error": err or (res and res.error_type),
-                    "http_status": iterations[-1].get("http_status") if iterations else None,
-                    "finish_reason": iterations[-1].get("finish_reason") if iterations else None,
-                }
+            err_val = err or (res and res.error_type)
+            last_status = iterations[-1].get("http_status") if iterations else None
+            failure_origin = _forge_row_failure_origin(
+                str(err_val) if err_val else None, last_status
             )
+            openai_row: dict[str, Any] = {
+                "case_id": sc.name,
+                "source": "forge-openai",
+                "kind": "forge-scenario",
+                "transport": "openai",
+                "think": bool(think),
+                "thinking_style": resolved_style,
+                "pass": graded_pass,
+                "graded": {
+                    "pass": graded_pass,
+                    "given": getattr(res, "error_type", None) or "ok",
+                    "correct": "no error_type",
+                    "status": "passed" if graded_pass else "failed",
+                },
+                "wall_seconds": wall,
+                "iterations": iterations,
+                **agg,
+                "error": err_val,
+                "http_status": last_status,
+                "finish_reason": iterations[-1].get("finish_reason") if iterations else None,
+            }
+            if failure_origin is not None:
+                openai_row["failure_origin"] = failure_origin
+            if iterations and iterations[-1].get("context_overflow"):
+                openai_row["context_overflow"] = True
+            rows.append(openai_row)
         return rows, {
             "n_scenarios": len(rows),
             "n_pass": n_pass,
@@ -1541,11 +1569,9 @@ def run_forge_area(
             self._thinking_style = thinking_style
             self._reasoning_effort = reasoning_effort
             self._thinking_budget_tokens = thinking_budget_tokens
-            self._thinking_blocks_by_turn: dict[tuple[str, ...], list[dict[str, Any]]] = {}
 
         def reset_log(self) -> None:
             self.iteration_log.clear()
-            self._thinking_blocks_by_turn.clear()
 
         def _build_kwargs(  # type: ignore[override]
             self,
@@ -1554,8 +1580,7 @@ def run_forge_area(
             passthrough: dict[str, Any] | None = None,
             inbound_anthropic_body: dict[str, Any] | None = None,
         ) -> dict[str, Any]:
-            patched = _inject_anthropic_thinking_blocks(messages, self._thinking_blocks_by_turn)
-            kwargs = super()._build_kwargs(patched, tools, passthrough, inbound_anthropic_body)
+            kwargs = super()._build_kwargs(messages, tools, passthrough, inbound_anthropic_body)
             # Mirrors _thinking.apply_thinking_style(style="anthropic"):
             # ``enabled``/``disabled`` blocks, budget_tokens only when thinking
             # is enabled, nothing at all under the ``off`` style.
@@ -1685,12 +1710,6 @@ def run_forge_area(
                 record["output"] = text_join
             record["tool_calls"] = tool_calls_out
 
-            tool_turn_key = _tool_use_ids_from_native_response(response)
-            if tool_turn_key is not None:
-                thinking_blocks = _anthropic_blocks_from_response(response)
-                if thinking_blocks:
-                    self._thinking_blocks_by_turn[tool_turn_key] = thinking_blocks
-
             self.iteration_log.append(record)
 
             # Build a forge-native LLMResponse. The contract
@@ -1703,17 +1722,21 @@ def run_forge_area(
             # gemma full bench's forge rows.
             if tool_uses_present:
                 reasoning = text_join or None
+                thinking_blocks = _anthropic_blocks_from_response(response)
+                tool_use_blocks = [
+                    b
+                    for b in (getattr(response, "content", None) or [])
+                    if getattr(b, "type", None) == "tool_use"
+                ]
                 return [
                     ToolCall(
                         tool=getattr(block, "name", ""),
                         args=dict(getattr(block, "input", {}) or {}),
                         reasoning=reasoning if i == 0 else None,
+                        call_id=getattr(block, "id", None),
+                        thinking_blocks=thinking_blocks if i == 0 and thinking_blocks else None,
                     )
-                    for i, block in enumerate(
-                        b
-                        for b in (getattr(response, "content", None) or [])
-                        if getattr(b, "type", None) == "tool_use"
-                    )
+                    for i, block in enumerate(tool_use_blocks)
                 ]
             if synthesized:
                 # Strip the synthesized call:<verb>{...} fragments out
@@ -1728,7 +1751,11 @@ def run_forge_area(
                     )
                     for i, syn in enumerate(synthesized)
                 ]
-            return TextResponse(content=text_join)
+            text_thinking = _anthropic_blocks_from_response(response)
+            return TextResponse(
+                content=text_join,
+                thinking_blocks=text_thinking or None,
+            )
 
     # ── Scenario selection + runner ───────────────────────────────────
     scenarios = list(ALL_SCENARIOS)
@@ -1822,6 +1849,8 @@ def run_forge_area(
         }
         if failure_origin is not None:
             anthropic_row["failure_origin"] = failure_origin
+        if iterations and iterations[-1].get("context_overflow"):
+            anthropic_row["context_overflow"] = True
         rows.append(anthropic_row)
 
     return rows, {

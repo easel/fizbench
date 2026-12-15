@@ -202,6 +202,7 @@ class WorkflowRunner:
                     MessageRole.ASSISTANT,
                     result.response.content,
                     MessageMeta(MessageType.TEXT_RESPONSE, step_index=iteration),
+                    thinking_blocks=result.response.thinking_blocks,
                 ))
                 continue
 
@@ -309,11 +310,13 @@ class WorkflowRunner:
                     tool_calls[0].reasoning,
                     MessageMeta(MessageType.REASONING, step_index=iteration),
                 ))
+            turn_thinking = tool_calls[0].thinking_blocks if tool_calls else None
             _emit(Message(
                 MessageRole.ASSISTANT,
                 "",
                 MessageMeta(MessageType.TOOL_CALL, step_index=iteration),
                 tool_calls=tc_infos,
+                thinking_blocks=turn_thinking,
             ))
 
             # Execute each tool and emit results

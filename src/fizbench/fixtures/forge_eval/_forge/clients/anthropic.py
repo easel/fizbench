@@ -142,10 +142,25 @@ class AnthropicClient:
                         pending_tool_use_ids.append(tc_id)
                     converted.append({"role": "assistant", "content": blocks})
                 else:
-                    converted.append({
-                        "role": "assistant",
-                        "content": msg.get("content", ""),
-                    })
+                    preserved = msg.get("anthropic_content_blocks")
+                    content = msg.get("content", "") or ""
+                    if isinstance(preserved, list):
+                        blocks: list[dict[str, Any]] = [
+                            dict(block)
+                            for block in preserved
+                            if isinstance(block, dict)
+                            and block.get("type") in ("thinking", "redacted_thinking")
+                        ]
+                        if content:
+                            blocks.append({"type": "text", "text": content})
+                        converted.append(
+                            {
+                                "role": "assistant",
+                                "content": blocks if blocks else content,
+                            }
+                        )
+                    else:
+                        converted.append({"role": "assistant", "content": content})
                 continue
 
             if role == "tool":

@@ -690,11 +690,14 @@ def test_forge_anthropic_recorder_sends_thinking_params(monkeypatch) -> None:
             return {"model": "claude-test", "messages": messages, "max_tokens": self.max_tokens}
 
     class FakeTextResponse:
-        def __init__(self, content: str) -> None:
+        def __init__(self, content: str, thinking_blocks=None) -> None:
             self.content = content
+            self.thinking_blocks = thinking_blocks
 
     class FakeToolCall:
-        pass
+        def __init__(self, **fields: object) -> None:
+            for key, val in fields.items():
+                setattr(self, key, val)
 
     class FakeBackendError(Exception):
         pass
@@ -1292,11 +1295,14 @@ def _install_forge_anthropic_doubles(monkeypatch, fake_client_cls) -> None:
         pass
 
     class FakeTextResponse:
-        def __init__(self, content: str) -> None:
+        def __init__(self, content: str, thinking_blocks=None) -> None:
             self.content = content
+            self.thinking_blocks = thinking_blocks
 
     class FakeToolCall:
-        pass
+        def __init__(self, **fields: object) -> None:
+            for key, val in fields.items():
+                setattr(self, key, val)
 
     class FakeBackendError(Exception):
         pass
@@ -1549,3 +1555,480 @@ def test_phase2_export_streaming_timeout_exports_failed_na(tmp_path) -> None:
     assert row["outcome"] == "failed"
     assert row["accepted_at_first_review"] == "na"
     assert row["failure_reason"] == "other"
+
+
+# ---------------------------------------------------------------------------
+# N. Item 152 sol R4 — workflow thinking replay, HTTP/stream, checkpoint
+# ---------------------------------------------------------------------------
+
+_FINDINGS_OK = "Revenue grew 23% YoY. Top product: Widget Pro. Weakest region: APAC."
+_THINKING_A = [
+    {"type": "thinking", "thinking": "text-only-a", "signature": "sig_a"},
+    {"type": "redacted_thinking", "data": "opaque_a"},
+]
+_THINKING_B = [
+    {"type": "thinking", "thinking": "tool-turn-b", "signature": "sig_b"},
+    {"type": "redacted_thinking", "data": "opaque_b"},
+]
+
+
+def _anthropic_ns_blocks(specs: list[dict[str, Any]]) -> list[types.SimpleNamespace]:
+    return [types.SimpleNamespace(**block) for block in specs]
+
+
+def _anthropic_tool_response(
+    tool_id: str,
+    name: str,
+    tool_input: dict[str, Any],
+    *,
+    thinking: list[dict[str, Any]] | None = None,
+) -> types.SimpleNamespace:
+    content = _anthropic_ns_blocks(thinking or [])
+    content.append(types.SimpleNamespace(type="tool_use", id=tool_id, name=name, input=tool_input))
+    return types.SimpleNamespace(
+        usage=types.SimpleNamespace(input_tokens=8, output_tokens=4),
+        content=content,
+        stop_reason="tool_use",
+    )
+
+
+def _anthropic_text_response(
+    text: str,
+    *,
+    thinking: list[dict[str, Any]] | None = None,
+) -> types.SimpleNamespace:
+    content = _anthropic_ns_blocks(thinking or [])
+    content.append(types.SimpleNamespace(type="text", text=text))
+    return types.SimpleNamespace(
+        usage=types.SimpleNamespace(input_tokens=5, output_tokens=2),
+        content=content,
+        stop_reason="end_turn",
+    )
+
+
+def _install_capture_anthropic_sdk(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    holder: dict[str, Any] = {"captured": [], "responses": [], "calls": 0}
+
+    async def fake_create(**kwargs: Any) -> types.SimpleNamespace:
+        holder["captured"].append(kwargs.get("messages", []))
+        responses: list = holder["responses"]
+        idx = holder["calls"]
+        holder["calls"] = idx + 1
+        if idx < len(responses):
+            return responses[idx]()
+        return _anthropic_text_response("done")
+
+    class _Messages:
+        @staticmethod
+        async def create(**kwargs: Any) -> types.SimpleNamespace:
+            return await fake_create(**kwargs)
+
+    class _AsyncAnthropic:
+        def __init__(self, **kwargs: Any) -> None:
+            self.messages = _Messages()
+
+    fake_mod = types.ModuleType("anthropic")
+
+    class _APIError(Exception):
+        status_code = 0
+
+    fake_mod.APIError = _APIError  # type: ignore[attr-defined]
+    fake_mod.AsyncAnthropic = _AsyncAnthropic  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "anthropic", fake_mod)
+    try:
+        import forge_eval._forge.clients.anthropic as _forge_anthropic  # type: ignore[import-not-found]
+
+        monkeypatch.setattr(_forge_anthropic, "anthropic", fake_mod)
+    except ImportError:
+        pass
+    return holder
+
+
+def _assistant_tool_payload_turns(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    turns: list[list[dict[str, Any]]] = []
+    for msg in messages:
+        if msg.get("role") != "assistant":
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        if any(isinstance(b, dict) and b.get("type") == "tool_use" for b in content):
+            turns.append(content)
+    return turns
+
+
+def _three_step_script_tool_then_tool() -> list:
+    return [
+        lambda: _anthropic_tool_response(
+            "toolu_fetch", "fetch_sales_data", {"quarter": 4, "year": 2024}
+        ),
+        lambda: _anthropic_tool_response(
+            "toolu_analyze",
+            "analyze_sales",
+            {},
+            thinking=_THINKING_B,
+        ),
+        lambda: _anthropic_tool_response("toolu_report", "report", {"findings": _FINDINGS_OK}),
+    ]
+
+
+def _three_step_script_text_then_tool() -> list:
+    return [
+        lambda: _anthropic_text_response("Planning the workflow.", thinking=_THINKING_A),
+        lambda: _anthropic_tool_response(
+            "toolu_fetch",
+            "fetch_sales_data",
+            {"quarter": 4, "year": 2024},
+            thinking=_THINKING_B,
+        ),
+        lambda: _anthropic_tool_response("toolu_analyze", "analyze_sales", {}),
+        lambda: _anthropic_tool_response("toolu_report", "report", {"findings": _FINDINGS_OK}),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("scenario", "responses", "inspect_call", "compact_first_tool"),
+    [
+        ("tool_then_tool", _three_step_script_tool_then_tool, 2, False),
+        ("text_then_tool", _three_step_script_text_then_tool, 2, False),
+        ("compaction_drops_turn1", _three_step_script_tool_then_tool, 2, True),
+    ],
+)
+def test_sequential_3step_anthropic_thinking_replay_e2e(
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+    responses: object,
+    inspect_call: int,
+    compact_first_tool: bool,
+) -> None:
+    """Real ``run_forge_area`` + ``sequential_3step`` replays signed thinking on the tool turn."""
+    pytest.importorskip("pydantic")
+    holder = _install_capture_anthropic_sdk(monkeypatch)
+    holder["responses"] = responses()
+
+    if compact_first_tool:
+        from forge_eval._forge.context.manager import (
+            ContextManager,  # type: ignore[import-not-found]
+        )
+        from forge_eval._forge.core.messages import MessageRole  # type: ignore[import-not-found]
+
+        original = ContextManager.maybe_compact
+
+        def _compact_drop_first_tool(self, messages, step_index=0, step_hint=""):  # noqa: ANN001
+            if holder["calls"] < 2:
+                return original(self, messages, step_index=step_index, step_hint=step_hint)
+            filtered: list = []
+            dropped = False
+            idx = 0
+            while idx < len(messages):
+                msg = messages[idx]
+                if not dropped and msg.role == MessageRole.ASSISTANT and msg.tool_calls:
+                    dropped = True
+                    idx += 1
+                    while idx < len(messages) and messages[idx].role == MessageRole.TOOL:
+                        idx += 1
+                    continue
+                filtered.append(msg)
+                idx += 1
+            return filtered
+
+        monkeypatch.setattr(ContextManager, "maybe_compact", _compact_drop_first_tool)
+
+    _rows, summary = run_forge_area(
+        url="https://api.anthropic.com",
+        model="claude-test",
+        max_tokens=4096,
+        timeout_s=30,
+        auth_header="",
+        transport="anthropic",
+        names=["sequential_3step"],
+        max_cases=1,
+        think=True,
+    )
+    assert summary["n_scenarios"] == 1
+    assert holder["calls"] >= inspect_call + 1
+
+    payload = holder["captured"][inspect_call]
+    tool_turns = _assistant_tool_payload_turns(payload)
+    assert tool_turns, "expected assistant tool turns in emitted Anthropic payload"
+    assert any(
+        b.get("id") == "toolu_fetch" or b.get("id") == "toolu_analyze"
+        for turn in tool_turns
+        for b in turn
+        if b.get("type") == "tool_use"
+    )
+    assert not any(
+        b.get("id", "").startswith("call_")
+        for turn in tool_turns
+        for b in turn
+        if b.get("type") == "tool_use"
+    )
+
+    if scenario == "tool_then_tool":
+        assert len(tool_turns) >= 2
+        assert "thinking" not in [b.get("type") for b in tool_turns[0]]
+        replayed = [b for b in tool_turns[1] if b.get("type") in ("thinking", "redacted_thinking")]
+        assert replayed[: len(_THINKING_B)] == _THINKING_B
+    elif scenario == "text_then_tool":
+        fetch_turn = next(
+            turn
+            for turn in tool_turns
+            if any(b.get("id") == "toolu_fetch" for b in turn if isinstance(b, dict))
+        )
+        replayed = [b for b in fetch_turn if b.get("type") in ("thinking", "redacted_thinking")]
+        assert replayed[: len(_THINKING_B)] == _THINKING_B
+        assert not any(b.get("signature") == "sig_a" for b in replayed)
+    else:
+        analyze_turn = next(
+            turn
+            for turn in tool_turns
+            if any(b.get("id") == "toolu_analyze" for b in turn if isinstance(b, dict))
+        )
+        replayed = [b for b in analyze_turn if b.get("type") in ("thinking", "redacted_thinking")]
+        assert replayed[: len(_THINKING_B)] == _THINKING_B
+        assert not any(
+            any(b.get("id") == "toolu_fetch" for b in turn if isinstance(b, dict))
+            for turn in tool_turns
+        )
+
+
+def test_forge_producer_http_501_context_body_exports_no_slot(tmp_path) -> None:
+    body = json.dumps({"error": "context length exceeded"})
+    url, server, thread = _start_error_chat_server(status=501, body=body)
+    try:
+        rows, _ = run_forge_area(
+            url=url,
+            model="mock-model",
+            max_tokens=256,
+            timeout_s=5,
+            auth_header="",
+            transport="openai",
+            max_cases=1,
+        )
+        assert rows[0]["http_status"] == 501
+        assert _classify_phase2_failure(rows[0]) == ("failed", "no_slot_or_router_error")
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+
+
+def _streaming_urlopen_side_effect(exc: BaseException):
+    import urllib.error
+
+    class _Ctx:
+        def __enter__(self):
+            return self.resp
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+    class _Resp:
+        status = 200
+
+        def __init__(self) -> None:
+            self._lines = [
+                b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n',
+            ]
+
+        def __iter__(self):
+            yield from self._lines
+            raise exc
+
+    def _open(req, timeout=None):  # noqa: ANN001
+        if "/v1/chat/completions" in req.full_url:
+            return _Ctx()
+        raise urllib.error.HTTPError(req.full_url, 404, "not found", {}, b"")
+
+    _Ctx.resp = _Resp()
+    return _open
+
+
+def test_run_case_stream_incomplete_read_exports_failed_other(tmp_path, monkeypatch) -> None:
+    import http.client
+    import urllib.request
+
+    from fizbench.runner import run_case
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        _streaming_urlopen_side_effect(http.client.IncompleteRead(b"partial", 100)),
+    )
+    row = run_case(
+        "http://127.0.0.1:9",
+        {"id": "case-1", "source": "test", "kind": "smoke", "prompt": "hi"},
+        model="mock-model",
+        timeout_s=5,
+        stream=True,
+    )
+    assert row.get("failure_origin") == "infra"
+    args = SimpleNamespace(
+        name=None,
+        url="http://127.0.0.1:9",
+        model="mock-model",
+        results_csv=tmp_path / "incomplete.csv",
+        results_envelope=None,
+        thinking_style="auto",
+    )
+    failed = dict(row)
+    failed["pass"] = False
+    _phase2_export(args, area="smoke", rows=[failed], think=False)
+    with (tmp_path / "incomplete.csv").open(newline="") as fh:
+        exported = next(csv.DictReader(fh))
+    assert exported["outcome"] == "failed"
+    assert exported["accepted_at_first_review"] == "na"
+    assert exported["failure_reason"] == "other"
+
+
+def test_run_case_stream_connection_reset_exports_failed_other(tmp_path, monkeypatch) -> None:
+    import urllib.request
+
+    from fizbench.runner import run_case
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        _streaming_urlopen_side_effect(ConnectionResetError("reset")),
+    )
+    row = run_case(
+        "http://127.0.0.1:9",
+        {"id": "case-1", "source": "test", "kind": "smoke", "prompt": "hi"},
+        model="mock-model",
+        timeout_s=5,
+        stream=True,
+    )
+    assert row.get("failure_origin") == "infra"
+    args = SimpleNamespace(
+        name=None,
+        url="http://127.0.0.1:9",
+        model="mock-model",
+        results_csv=tmp_path / "reset.csv",
+        results_envelope=None,
+        thinking_style="auto",
+    )
+    failed = dict(row)
+    failed["pass"] = False
+    _phase2_export(args, area="smoke", rows=[failed], think=False)
+    with (tmp_path / "reset.csv").open(newline="") as fh:
+        exported = next(csv.DictReader(fh))
+    assert exported["outcome"] == "failed"
+    assert exported["accepted_at_first_review"] == "na"
+    assert exported["failure_reason"] == "other"
+
+
+def test_http_error_body_marker_not_persisted_in_checkpoint(tmp_path) -> None:
+
+    from fizbench.profiles import append_checkpoint_row
+    from fizbench.runner import run_case
+
+    marker = "CHECKPOINT-LEAK-MARKER-991122"
+    body = json.dumps({"error": marker, "context": "overflow hint"})
+    url, server, thread = _start_error_chat_server(status=400, body=body)
+    try:
+        row = run_case(
+            url,
+            {"id": "case-1", "source": "test", "kind": "smoke", "prompt": "hi"},
+            model="mock-model",
+            timeout_s=5,
+        )
+        assert marker not in str(row.get("error", ""))
+        ckpt = tmp_path / "resume.jsonl"
+        append_checkpoint_row(
+            ckpt,
+            {
+                "area": "smoke",
+                "case_id": "case-1",
+                "model": "mock-model",
+                "pass": False,
+                "wall_seconds": row.get("wall_seconds"),
+                "prompt_tokens": None,
+                "completion_tokens": None,
+                "cached_read_tokens": None,
+                "reasoning_tokens": None,
+                "record": {k: v for k, v in row.items() if not k.startswith("_")},
+            },
+        )
+        text = ckpt.read_text()
+        assert marker not in text
+        args = SimpleNamespace(
+            name=None,
+            url=url,
+            model="mock-model",
+            results_csv=tmp_path / "leak.csv",
+            results_envelope=tmp_path / "leak.envelope.json",
+            thinking_style="auto",
+        )
+        failed = dict(row)
+        failed["pass"] = False
+        _phase2_export(args, area="smoke", rows=[failed], think=False)
+        assert marker not in (tmp_path / "leak.csv").read_text()
+        assert marker not in (tmp_path / "leak.envelope.json").read_text()
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+
+
+def test_phase2_export_rejects_malformed_think_string(tmp_path) -> None:
+    args = SimpleNamespace(
+        name=None,
+        url="http://host:18440",
+        model="mock-model",
+        results_csv=None,
+        results_envelope=tmp_path / "think-bad.envelope.json",
+        thinking_style="openai",
+    )
+    rows = [{"pass": True, "wall_seconds": 1.0, "think": "false"}]
+    _phase2_export(args, area="smoke", rows=rows, think=True)
+    records = json.loads((tmp_path / "think-bad.envelope.json").read_text())["records"]
+    assert records[0]["metadata"]["think"] is True
+
+
+def test_run_case_row_persists_think_for_checkpoint_resume(tmp_path) -> None:
+    import urllib.request
+    from unittest.mock import patch
+
+    from fizbench.profiles import append_checkpoint_row, load_checkpoint_rows
+    from fizbench.runner import run_case
+
+    payload = {
+        "id": "x",
+        "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+    }
+
+    def fake_urlopen(req, timeout=None):  # noqa: ANN001
+
+        body = json.dumps(payload).encode()
+        resp = type("R", (), {"read": lambda self: body, "status": 200})()
+        return type(
+            "C",
+            (),
+            {"__enter__": lambda self: resp, "__exit__": lambda s, *a: False},
+        )()
+
+    with patch.object(urllib.request, "urlopen", fake_urlopen):
+        row_off = run_case(
+            "http://127.0.0.1:9",
+            {"id": "c1", "source": "t", "kind": "smoke", "prompt": "hi"},
+            think=False,
+        )
+    assert row_off.get("think") is False
+    ckpt = tmp_path / "resume.jsonl"
+    append_checkpoint_row(
+        ckpt,
+        {
+            "area": "smoke",
+            "case_id": "c1",
+            "model": "m",
+            "pass": True,
+            "wall_seconds": row_off.get("wall_seconds"),
+            "prompt_tokens": 1,
+            "completion_tokens": 1,
+            "cached_read_tokens": None,
+            "reasoning_tokens": None,
+            "record": {k: v for k, v in row_off.items() if not k.startswith("_")},
+        },
+    )
+    restored = load_checkpoint_rows(ckpt).get(("smoke", "c1"))
+    assert restored is not None
+    assert restored.get("think") is False

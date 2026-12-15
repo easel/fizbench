@@ -108,8 +108,12 @@ def _build_tool_call_infos(
     """Assign call IDs to tool calls, returning infos and updated counter."""
     tc_infos = []
     for tc in tool_calls:
-        tc_id = f"call_{tool_call_counter:09d}"
-        tool_call_counter += 1
+        provider_id = tc.call_id
+        if isinstance(provider_id, str) and provider_id:
+            tc_id = provider_id
+        else:
+            tc_id = f"call_{tool_call_counter:09d}"
+            tool_call_counter += 1
         tc_infos.append(ToolCallInfo(name=tc.tool, args=tc.args, call_id=tc_id))
     return tc_infos, tool_call_counter
 

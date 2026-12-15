@@ -281,35 +281,23 @@ def _iter_sse_frames(resp: Any):
                     pass
 
 
-_TRANSPORT_EXCEPTION_NAMES = frozenset(
-    {
-        "HTTPError",
-        "URLError",
-        "TimeoutError",
-        "ConnectionError",
-        "OSError",
-    }
-)
-
-
-def _format_run_case_transport_error(exc: BaseException) -> tuple[str, int | None]:
-    """Return ``(error_message, http_status)`` for a transport-layer failure."""
+def _format_run_case_transport_error(
+    exc: BaseException,
+) -> tuple[str, int | None, bool]:
+    """Return ``(error_message, http_status, context_overflow_hint)`` for transport failures."""
     if isinstance(exc, urllib.error.HTTPError):
+        reason = getattr(exc, "reason", "") or "HTTP Error"
+        context_overflow = False
         try:
-            body = exc.read().decode("utf-8", errors="replace")
+            sample = exc.read(4096)
+            if sample and exc.code in (400, 413, 422):
+                body_lower = sample.decode("utf-8", errors="replace").lower()
+                if "context" in body_lower or "too long" in body_lower or "max_ctx" in body_lower:
+                    context_overflow = True
         except Exception:
-            body = ""
-        err_msg = f"HTTPError: HTTP {exc.code}"
-        if body:
-            err_msg = f"HTTPError: HTTP {exc.code}: {body[:500]}"
-        return err_msg, exc.code
-    return f"{type(exc).__name__}: {exc}", None
-
-
-def _run_case_is_infra_transport(exc: BaseException) -> bool:
-    return (
-        isinstance(exc, urllib.error.HTTPError) or type(exc).__name__ in _TRANSPORT_EXCEPTION_NAMES
-    )
+            pass
+        return f"HTTPError: HTTP {exc.code}: {reason}", exc.code, context_overflow
+    return f"{type(exc).__name__}: {exc}", None, False
 
 
 def run_case(
@@ -440,7 +428,7 @@ def run_case(
                 data = json.loads(resp.read())
                 http_status = resp.status
         except Exception as e:
-            err_msg, status = _format_run_case_transport_error(e)
+            err_msg, status, context_overflow = _format_run_case_transport_error(e)
             fail_row: dict[str, Any] = {
                 "case_id": case.get("id"),
                 "source": case.get("source"),
@@ -457,15 +445,17 @@ def run_case(
                 "cached_read_tokens": None,
                 "reasoning_tokens": None,
                 "thinking_style": resolved_style,
+                "think": bool(think),
                 "card_source": card_source,
                 "card_stem": card_stem,
                 "sampling_source": sampling_source,
                 "sampling": sampling_sent,
                 "client_thinking": off_block,
                 "_thinking_injection": injection_info,
+                "failure_origin": "infra",
             }
-            if _run_case_is_infra_transport(e):
-                fail_row["failure_origin"] = "infra"
+            if context_overflow:
+                fail_row["context_overflow"] = True
             return fail_row
         wall_raw = time.perf_counter() - t0
         wall = round(wall_raw, 3)
@@ -500,6 +490,7 @@ def run_case(
             "cached_read_tokens": cached_read_tokens,
             "reasoning_tokens": reasoning_tokens,
             "thinking_style": resolved_style,
+            "think": bool(think),
             "content": msg.get("content"),
             "reasoning_content": msg.get("reasoning_content") or msg.get("reasoning"),
             "finish_reason": choice.get("finish_reason"),
@@ -590,7 +581,7 @@ def run_case(
                     aborted = True
                     break
     except Exception as e:
-        err_msg, status = _format_run_case_transport_error(e)
+        err_msg, status, context_overflow = _format_run_case_transport_error(e)
         if status is not None:
             http_status = status
         stream_fail: dict[str, Any] = {
@@ -609,15 +600,17 @@ def run_case(
             "cached_read_tokens": None,
             "reasoning_tokens": None,
             "thinking_style": resolved_style,
+            "think": bool(think),
             "card_source": card_source,
             "card_stem": card_stem,
             "sampling_source": sampling_source,
             "sampling": sampling_sent,
             "client_thinking": off_block,
             "_thinking_injection": injection_info,
+            "failure_origin": "infra",
         }
-        if _run_case_is_infra_transport(e):
-            stream_fail["failure_origin"] = "infra"
+        if context_overflow:
+            stream_fail["context_overflow"] = True
         return stream_fail
 
     if aborted:
@@ -672,6 +665,7 @@ def run_case(
             "cached_read_tokens": None,
             "reasoning_tokens": reasoning_tokens_at_abort,
             "thinking_style": resolved_style,
+            "think": bool(think),
             "content": cont_content if cont_ok else ("".join(content_parts) or None),
             "reasoning_content": partial_reasoning or None,
             "finish_reason": finish_reason,
@@ -725,6 +719,7 @@ def run_case(
         "cached_read_tokens": cached_read_tokens,
         "reasoning_tokens": reasoning_tokens,
         "thinking_style": resolved_style,
+        "think": bool(think),
         "content": content,
         "reasoning_content": reasoning,
         "finish_reason": finish_reason,

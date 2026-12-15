@@ -171,12 +171,15 @@ class ToolCall(BaseModel):
     tool: str
     args: dict[str, Any]
     reasoning: str | None = None
+    call_id: str | None = None
+    thinking_blocks: list[dict[str, Any]] | None = None
 
 
 class TextResponse(BaseModel):
     """Non-tool-call response from the model (reasoning trace, refusal, etc.)."""
 
     content: str
+    thinking_blocks: list[dict[str, Any]] | None = None
 
 
 # TypeAlias form (not PEP 695 `type X =`) so forge imports on Python 3.10/3.11.

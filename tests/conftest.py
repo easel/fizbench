@@ -187,6 +187,26 @@ def _default_response(body: dict) -> dict:
 
 
 @pytest.fixture
+def stdlib_forge_openai_only(monkeypatch):
+    """Force ``run_forge_area`` OpenAI transport down the stdlib scenario path.
+
+    When ``forge_eval`` imports succeed (e.g. optional ``pydantic`` in the test
+    venv), OpenAI transport would otherwise drive vendored forge scenarios whose
+    tool names differ from the stdlib mock servers in ``test_forge_grader``.
+    """
+    import builtins
+
+    real_import = builtins.__import__
+
+    def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if isinstance(name, str) and name.startswith("forge_eval"):
+            raise ImportError(f"stdlib-only forge test blocked import of {name}")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+
+
+@pytest.fixture
 def mock_openai_server():
     """Yield a (base_url, captured_requests, set_response) triple.
 

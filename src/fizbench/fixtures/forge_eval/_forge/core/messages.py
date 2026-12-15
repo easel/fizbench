@@ -72,6 +72,8 @@ class Message:
     tool_call_id: str | None = None
     # Assistant tool-call list (length >= 1 when present)
     tool_calls: list[ToolCallInfo] | None = None
+    # Anthropic signed/redacted thinking blocks for this assistant turn.
+    thinking_blocks: list[dict[str, Any]] | None = None
 
     def to_api_dict(self, format: str = "ollama") -> dict[str, Any]:
         """Serialize for LLM API. Strips metadata.
@@ -96,12 +98,17 @@ class Message:
                     tc_entry["type"] = "function"
                     tc_entry["id"] = tc.call_id
                 tc_list.append(tc_entry)
-            return {
+            out: dict[str, Any] = {
                 "role": self.role.value,
                 "content": self.content,
                 "tool_calls": tc_list,
             }
+            if self.thinking_blocks:
+                out["anthropic_content_blocks"] = [dict(b) for b in self.thinking_blocks]
+            return out
         d: dict[str, Any] = {"role": self.role.value, "content": self.content}
+        if self.thinking_blocks:
+            d["anthropic_content_blocks"] = [dict(b) for b in self.thinking_blocks]
         if self.tool_name is not None:
             if format == "openai":
                 d["name"] = self.tool_name

@@ -202,7 +202,9 @@ def test_underscore_prefix_among_back_to_back_calls():
     assert names == ["foo", "bar", "baz"]
 
 
-def test_forge_openai_transport_multi_turn_mock_server(mock_openai_server):
+def test_forge_openai_transport_multi_turn_mock_server(
+    mock_openai_server, stdlib_forge_openai_only
+):
     """Stdlib OpenAI tool-calling transport drives multi-turn tool loops without anthropic SDK."""
     import json
 
@@ -366,7 +368,9 @@ def test_forge_openai_transport_multi_turn_mock_server(mock_openai_server):
     assert posts[0]["body"]["tool_choice"] == "auto"
 
 
-def test_forge_plain_text_tool_call_ids_are_monotonic_across_turns(mock_openai_server):
+def test_forge_plain_text_tool_call_ids_are_monotonic_across_turns(
+    mock_openai_server, stdlib_forge_openai_only
+):
     """P2-2: Synthesized syn_call_N ids increment monotonically across turns of a scenario."""
     import itertools
 
@@ -455,10 +459,13 @@ def test_forge_anthropic_recorder_captures_cache_and_reasoning_tokens(monkeypatc
         tool: str
         args: dict
         reasoning: str | None = None
+        call_id: str | None = None
+        thinking_blocks: list | None = None
 
     @dataclass
     class FakeTextResponse:
         content: str
+        thinking_blocks: list | None = None
 
     class FakeAPIError(Exception):
         def __init__(self, status_code: int = 500, msg: str = "err") -> None:
