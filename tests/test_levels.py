@@ -1,10 +1,10 @@
-"""Tests for ``lucebench.levels`` — the curated level → area mapping."""
+"""Tests for ``fizbench.levels`` — the curated level → area mapping."""
 
 from __future__ import annotations
 
 import pytest
 
-from lucebench.levels import LEVELS, resolve_level
+from fizbench.levels import LEVELS, resolve_level
 
 
 def test_level0_is_smoke_only() -> None:

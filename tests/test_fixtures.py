@@ -6,8 +6,8 @@ fixture data, broken imports).
 
 from __future__ import annotations
 
-from lucebench import __version__
-from lucebench.areas import ds4_eval, humaneval
+from fizbench import __version__
+from fizbench.areas import ds4_eval, humaneval
 
 
 def test_version_exposed():
@@ -33,11 +33,13 @@ def test_ds4_eval_cases_have_required_fields():
 
 def test_humaneval_cases_load():
     cases = humaneval.load_humaneval_cases()
-    assert len(cases) >= 5, f"expected at least 5 HumanEval cases, got {len(cases)}"
+    assert len(cases) >= 10, f"expected >=10 HumanEval + code-exec cases, got {len(cases)}"
     for c in cases:
         assert c["area"] == "code"
-        assert c["kind"] == "code-completion"
+        assert c["kind"] in {"code-completion", "code-exec"}
         assert "prompt" in c
+        assert c.get("entry_point")
+        assert c.get("test")
 
 
 def test_grade_ds4_choice_pass():
@@ -91,32 +93,59 @@ def test_grade_ds4_integer_unmarked_permissive():
 
 
 def test_grade_humaneval_pass():
-    case = {"id": "x", "area": "code", "kind": "code-completion", "prompt": "def add(a, b):\n    "}
+    case = {
+        "id": "x",
+        "area": "code",
+        "kind": "code-completion",
+        "entry_point": "add",
+        "prompt": "def add(a, b):\n    ",
+        "test": "def check(fn):\n    assert fn(2, 3) == 5\n    assert fn(-1, 1) == 0\n",
+    }
     row = {"content": "return a + b\n"}
     g = humaneval.grade_humaneval_case(case, row)
     assert g["pass"] is True
-    assert g["given"] == "parse_ok"
+    assert g["given"] == "tests_passed"
 
 
 def test_grade_humaneval_fail():
-    case = {"id": "x", "area": "code", "kind": "code-completion", "prompt": "def add(a, b):\n    "}
-    row = {"content": "this is not python @@"}
-    g = humaneval.grade_humaneval_case(case, row)
+    case = {
+        "id": "x",
+        "area": "code",
+        "kind": "code-completion",
+        "entry_point": "add",
+        "prompt": "def add(a, b):\n    ",
+        "test": "def check(fn):\n    assert fn(2, 3) == 5\n",
+    }
+    # Syntactically valid but wrong implementation MUST fail unit tests.
+    row_wrong = {"content": "return a - b\n"}
+    g_wrong = humaneval.grade_humaneval_case(case, row_wrong)
+    assert g_wrong["pass"] is False
+    assert g_wrong["format_pass"] is True
+    assert g_wrong["status"] == "wrong_answer"
+
+    row_bad = {"content": "this is not python @@"}
+    g = humaneval.grade_humaneval_case(case, row_bad)
     assert g["pass"] is False
+    assert g["status"] == "syntax_error"
 
 
 def test_longctx_cases_load():
-    from lucebench.areas import longctx
+    from fizbench.areas import longctx
 
-    assert len(longctx.LONGCTX_CASES) >= 5
+    assert len(longctx.LONGCTX_CASES) == 8
+    targets = {c["target_tokens"] for c in longctx.LONGCTX_CASES}
+    assert targets == {32768, 65536, 131072, 262144}
     for c in longctx.LONGCTX_CASES:
         assert c["kind"] == "longctx-frontier"
         assert "prompt" in c
-        assert "target_tokens" in c
+        assert isinstance(c.get("expected_facts"), dict) and c["expected_facts"]
+
+    quick = longctx.load_longctx_cases(tier="quick")
+    assert {c["target_tokens"] for c in quick} == {32768, 65536}
 
 
 def test_agent_cases_load():
-    from lucebench.areas import agent
+    from fizbench.areas import agent
 
     cases = agent.load_agent_cases()
     assert len(cases) >= 1
@@ -128,25 +157,39 @@ def test_agent_cases_load():
 
 
 def test_grade_longctx_pass():
-    from lucebench.areas import longctx
+    from fizbench.areas import longctx
 
-    case = {"id": "x", "kind": "longctx-frontier", "prompt": "irrelevant", "target_tokens": 2048}
-    row = {"content": "Risk: the haystack contains nothing actionable."}
+    case = {
+        "id": "x",
+        "kind": "longctx-frontier",
+        "prompt": "irrelevant",
+        "target_tokens": 32768,
+        "expected_facts": {"rotation_code": "KESTREL-7492-NORTH"},
+    }
+    row = {"content": '{"rotation_code": "KESTREL-7492-NORTH"}'}
     g = longctx.grade_longctx_case(case, row)
     assert g["pass"] is True
+    assert g["recall"] == 1.0
 
 
 def test_grade_longctx_fail():
-    from lucebench.areas import longctx
+    from fizbench.areas import longctx
 
-    case = {"id": "x", "kind": "longctx-frontier", "prompt": "irrelevant", "target_tokens": 2048}
-    row = {"content": "I think the risk is..."}  # missing "Risk:" prefix
+    case = {
+        "id": "x",
+        "kind": "longctx-frontier",
+        "prompt": "irrelevant",
+        "target_tokens": 32768,
+        "expected_facts": {"rotation_code": "KESTREL-7492-NORTH"},
+    }
+    row = {"content": '{"rotation_code": "DECOY-0000-IGNORE"}'}
     g = longctx.grade_longctx_case(case, row)
     assert g["pass"] is False
+    assert g["recall"] == 0.0
 
 
 def test_grade_agent_codeblock_pass():
-    from lucebench.areas import agent
+    from fizbench.areas import agent
 
     case = {
         "id": "x",
@@ -167,14 +210,14 @@ def test_grade_agent_codeblock_pass():
 
 
 def test_row_is_unreachable_connection_refused():
-    from lucebench.cli import _row_is_unreachable
+    from fizbench.cli import _row_is_unreachable
 
     row = {"error": "ConnectionRefusedError: [Errno 111] Connection refused"}
     assert _row_is_unreachable(row) is True
 
 
 def test_row_is_unreachable_dns_failure():
-    from lucebench.cli import _row_is_unreachable
+    from fizbench.cli import _row_is_unreachable
 
     row = {"error": "URLError: <urlopen error [Errno -2] Name or service not known>"}
     assert _row_is_unreachable(row) is True
@@ -182,21 +225,21 @@ def test_row_is_unreachable_dns_failure():
 
 def test_row_is_unreachable_timeout_not_unreachable():
     """Timeouts are per-request failures, NOT 'server down' signals."""
-    from lucebench.cli import _row_is_unreachable
+    from fizbench.cli import _row_is_unreachable
 
     row = {"error": "TimeoutError: timed out"}
     assert _row_is_unreachable(row) is False
 
 
 def test_row_is_unreachable_http_500_not_unreachable():
-    from lucebench.cli import _row_is_unreachable
+    from fizbench.cli import _row_is_unreachable
 
     row = {"error": "HTTPError: HTTP Error 500: Internal Server Error"}
     assert _row_is_unreachable(row) is False
 
 
 def test_row_is_unreachable_no_error_field():
-    from lucebench.cli import _row_is_unreachable
+    from fizbench.cli import _row_is_unreachable
 
     assert _row_is_unreachable({}) is False
     assert _row_is_unreachable({"error": None}) is False
@@ -205,7 +248,7 @@ def test_row_is_unreachable_no_error_field():
 
 def test_forge_available_returns_two_tuple():
     """Whether anthropic is installed or not, the API shape is stable."""
-    from lucebench.cli import _forge_available
+    from fizbench.cli import _forge_available
 
     ok, reason = _forge_available()
     assert isinstance(ok, bool)
@@ -243,7 +286,7 @@ def _stub_preflight_urlopen(monkeypatch, models_payload, props_payload):
 
 def test_preflight_props_schema3_image_and_target_displayed(monkeypatch):
     """Schema 3 server: preflight surfaces image=<tag>@<sha7> and target=<basename>."""
-    from lucebench.cli import _preflight
+    from fizbench.cli import _preflight
 
     models = {"data": [{"id": "dflash"}]}
     props = {
@@ -288,7 +331,7 @@ def test_preflight_props_schema3_image_and_target_displayed(monkeypatch):
 
 def test_preflight_props_schema2_falls_back(monkeypatch):
     """Pre-schema-3 server: no `build` / `model.target` → fallback display."""
-    from lucebench.cli import _preflight
+    from fizbench.cli import _preflight
 
     models = {"data": [{"id": "dflash"}]}
     props = {
@@ -317,7 +360,7 @@ def test_preflight_props_build_image_fields_null(monkeypatch):
     The preflight line should NOT carry an `image=` token in that case —
     showing `image=None@None` would be worse than just hiding the bit.
     """
-    from lucebench.cli import _preflight
+    from fizbench.cli import _preflight
 
     models = {"data": [{"id": "dflash"}]}
     props = {

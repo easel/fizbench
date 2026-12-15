@@ -24,9 +24,10 @@ ddx:
 
 ## Overview
 
-Operators point lucebench at any OpenAI-compatible chat base URL, supply
-optional gateway auth, resolve model id when possible, and get a fast
-preflight failure instead of burning timeouts on a dead port.
+Operators point `fizbench` at any OpenAI-compatible, Anthropic-compatible,
+or local inference server base URL, supply optional gateway auth, resolve model
+id when possible, and get a fast preflight failure instead of burning timeouts
+on a dead port.
 
 ## Ideal Future State
 

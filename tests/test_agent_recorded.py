@@ -21,8 +21,8 @@ No live server, no live judge — every API call is mocked.
 
 from __future__ import annotations
 
-from lucebench.areas import agent_recorded
-from lucebench.cli import AREAS
+from fizbench.areas import agent_recorded
+from fizbench.cli import AREAS
 
 
 def test_agent_recorded_v1_cases_load_non_empty():
@@ -402,8 +402,8 @@ def test_multi_turn_runner_with_mocked_judge_and_http(tmp_path, monkeypatch):
     """Drive run_agent_recorded_area end-to-end with both the HTTP call
     and the judge stubbed. Verifies sequential growing-prefix replay,
     cache-hit accounting, and the row schema the operator sees."""
-    from lucebench.areas import agent_recorded as ar
-    from lucebench.grading.llm_judge import JudgeVerdict
+    from fizbench.areas import agent_recorded as ar
+    from fizbench.grading.llm_judge import JudgeVerdict
 
     responses = [
         {
@@ -551,8 +551,8 @@ def test_multi_turn_runner_with_mocked_judge_and_http(tmp_path, monkeypatch):
 
 def test_multi_turn_runner_exact_repeat_mode_keeps_full_prompt_probe(tmp_path, monkeypatch):
     """The opt-in exact-repeat mode keeps the historical cold/warm probe."""
-    from lucebench.areas import agent_recorded as ar
-    from lucebench.grading.llm_judge import JudgeVerdict
+    from fizbench.areas import agent_recorded as ar
+    from fizbench.grading.llm_judge import JudgeVerdict
 
     cold_response = {
         "choices": [
@@ -667,7 +667,7 @@ def test_prefill_speedup_uses_one_millisecond_floor_for_zero_warm_prefill():
 def test_multi_turn_runner_marks_judge_pending_without_reference(tmp_path, monkeypatch):
     """A v0 fixture case without ``reference_response`` returns
     ``judge_pending`` rather than failing — quality wasn't checkable."""
-    from lucebench.areas import agent_recorded as ar
+    from fizbench.areas import agent_recorded as ar
 
     def fake_post(*, url, model, messages, max_tokens, auth_header="", timeout_s=600):
         return (
@@ -727,7 +727,7 @@ def test_multi_turn_runner_marks_judge_pending_without_reference(tmp_path, monke
 def test_judge_parses_strict_json(tmp_path):
     """The judge parses a strict-JSON verdict and returns the expected
     JudgeVerdict; the cache file lands at the expected path."""
-    from lucebench.grading import llm_judge
+    from fizbench.grading import llm_judge
 
     class _FakeBlock:
         def __init__(self, text):
@@ -773,7 +773,7 @@ def test_judge_parses_strict_json(tmp_path):
 def test_judge_handles_markdown_fenced_json(tmp_path):
     """Judges sometimes wrap their JSON in ```json fences; the parser
     strips them rather than mapping to off_track."""
-    from lucebench.grading import llm_judge
+    from fizbench.grading import llm_judge
 
     class _FakeBlock:
         def __init__(self, text):
@@ -805,7 +805,7 @@ def test_judge_handles_markdown_fenced_json(tmp_path):
 
 def test_judge_off_track_fails(tmp_path):
     """off_track maps to fail."""
-    from lucebench.grading import llm_judge
+    from fizbench.grading import llm_judge
 
     class _FakeBlock:
         def __init__(self, text):
@@ -837,7 +837,7 @@ def test_judge_off_track_fails(tmp_path):
 
 def test_judge_malformed_response_maps_to_off_track(tmp_path):
     """A junk judge response biases against the candidate."""
-    from lucebench.grading import llm_judge
+    from fizbench.grading import llm_judge
 
     class _FakeBlock:
         def __init__(self, text):
@@ -870,7 +870,7 @@ def test_judge_malformed_response_maps_to_off_track(tmp_path):
 def test_judge_unavailable_when_no_key_and_no_factory(monkeypatch, tmp_path):
     """Without ANTHROPIC_API_KEY and no _client_factory, judge raises
     JudgeUnavailable so the area can surface a clear error."""
-    from lucebench.grading import llm_judge
+    from fizbench.grading import llm_judge
 
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     try:
@@ -890,7 +890,7 @@ def test_judge_unavailable_when_no_key_and_no_factory(monkeypatch, tmp_path):
 def test_extract_row_from_response_includes_cache_signal():
     """The row extractor pulls prefill/decode/prefix_len from the
     server's ``usage.timings`` block."""
-    from lucebench.areas import agent_recorded as ar
+    from fizbench.areas import agent_recorded as ar
 
     raw = {
         "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],

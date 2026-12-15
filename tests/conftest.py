@@ -4,7 +4,7 @@ Currently just the in-process mock OpenAI server (`mock_openai_server`).
 Spins up a stdlib ``http.server.HTTPServer`` on a random localhost port,
 serves canned ``/v1/models`` and ``/v1/chat/completions`` responses, and
 yields the base URL. Used by ``tests/test_smoke_end_to_end.py`` to drive
-the ``lucebench`` CLI against a real socket-level server without
+the ``fizbench`` CLI against a real socket-level server without
 needing an external service.
 
 The server is intentionally minimal — enough to satisfy ``run_case`` /
@@ -187,13 +187,33 @@ def _default_response(body: dict) -> dict:
 
 
 @pytest.fixture
+def stdlib_forge_openai_only(monkeypatch):
+    """Force ``run_forge_area`` OpenAI transport down the stdlib scenario path.
+
+    When ``forge_eval`` imports succeed (e.g. optional ``pydantic`` in the test
+    venv), OpenAI transport would otherwise drive vendored forge scenarios whose
+    tool names differ from the stdlib mock servers in ``test_forge_grader``.
+    """
+    import builtins
+
+    real_import = builtins.__import__
+
+    def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if isinstance(name, str) and name.startswith("forge_eval"):
+            raise ImportError(f"stdlib-only forge test blocked import of {name}")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+
+
+@pytest.fixture
 def mock_openai_server():
     """Yield a (base_url, captured_requests, set_response) triple.
 
     Example:
         def test_x(mock_openai_server):
             url, captured, set_response = mock_openai_server
-            # ... drive lucebench against url ...
+            # ... drive fizbench against url ...
             assert captured[0]["body"]["model"] == "mock-model"
     """
     port = _free_port()

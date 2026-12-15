@@ -1,6 +1,6 @@
 """Card-driven sampling: precedence, provenance, and wire-body flow.
 
-Covers the fix where lucebench forces the resolved model card's
+Covers the fix where fizbench forces the resolved model card's
 ``sampling`` block by default (so card-less servers — OpenRouter / MLX —
 run with the model's recommended decode params instead of the provider's
 defaults), with explicit --temperature/--top-p/--top-k overriding per
@@ -18,9 +18,9 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock, patch
 
-from lucebench.cli import resolve_sampling
-from lucebench.model_cards import card_sampling
-from lucebench.runner import run_case
+from fizbench.cli import resolve_sampling
+from fizbench.model_cards import card_sampling
+from fizbench.runner import run_case
 
 # A card whose sampling block mirrors the bundled qwen3.6-27b card.
 _QWEN_CARD = {

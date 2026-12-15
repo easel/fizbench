@@ -41,7 +41,7 @@ for regression comparison.
 | Element | Type | Required | Rules | Notes |
 |---------|------|----------|-------|-------|
 | `schema_version` | int | SHOULD | current canonical schema is `2` | loaders warn/refuse unknown higher |
-| `lucebench_version` | string | MUST | package version string | on per-area and summary |
+| `fizbench_version` | string | MUST | package version string (`lucebench_version` accepted on legacy loads) | on per-area and summary |
 | `grader_version` | string | SHOULD | composed from area grader constants | regrade MUST NOT mix different grader_versions in one compare row |
 
 ### Per-area result file (`<area>.json`)
@@ -77,6 +77,11 @@ Minimum fields external tools MAY rely on:
 | `error` | string/null | MAY | transport or runtime error |
 | `http_status` | int | MAY | |
 | `prompt_tokens` / `completion_tokens` | int | MAY | |
+| `cached_read_tokens` | int\|null | MAY | extracted from `prompt_tokens_details.cached_tokens`, `cache_read_input_tokens`, or server timings |
+| `reasoning_tokens` | int\|null | MAY | extracted from `completion_tokens_details.reasoning_tokens` or server fields |
+| `ttft_seconds` | number\|null | MAY | streaming TTFT when `--stream` is active |
+| `prefill_ms` / `decode_ms` | number\|null | MAY | server timings preferred, else derived from streaming TTFT vs wall |
+| `thinking_style` | string | MAY | resolved thinking style (`openai`\|`anthropic`\|`qwen`\|`off`) |
 | `timings` | object | MAY | server-surfaced |
 | `cache_speedup_x` | number | MAY | **experimental** — see Metrics policy |
 

@@ -1,6 +1,6 @@
 """Client-side thinking-control unit tests.
 
-Covers ``lucebench._thinking`` end-to-end without firing a real HTTP
+Covers ``fizbench._thinking`` end-to-end without firing a real HTTP
 request:
 
   * Injection resolution order — card > family map > skip.
@@ -19,7 +19,7 @@ resolution into a class) keeps the contract.
 
 from __future__ import annotations
 
-from lucebench._thinking import (
+from fizbench._thinking import (
     FAMILY_TOKENS,
     maybe_inject_thinking_token,
     verify_thinking_control,
@@ -290,3 +290,69 @@ def test_inject_does_not_mutate_input_messages():
     # the helper shallow-copied rather than mutating.
     assert id(out[-1]) != orig_last_dict_id
     assert out[-1]["content"].endswith("/no_think")
+
+
+def test_resolve_and_apply_thinking_style_budget_tokens_and_gpt4_auto():
+    """P2-5: budget_tokens doesn't override URL/model resolution; gpt-4* excluded from OpenAI auto prefix."""
+    from fizbench._thinking import apply_thinking_style, resolve_thinking_style
+
+    # 1. --thinking-budget-tokens must NOT force anthropic on OpenAI or local URLs.
+    assert (
+        resolve_thinking_style(
+            "auto",
+            url="https://api.openai.com/v1",
+            model_id="gpt-4o",
+            thinking_budget_tokens=1024,
+        )
+        == "off"
+    )
+    assert (
+        resolve_thinking_style(
+            "auto",
+            url="https://api.openai.com/v1",
+            model_id="o3",
+            thinking_budget_tokens=1024,
+        )
+        == "openai"
+    )
+    assert (
+        resolve_thinking_style(
+            "auto",
+            url="http://127.0.0.1:8080",
+            model_id="qwen3.6-27b",
+            thinking_budget_tokens=1024,
+        )
+        == "qwen"
+    )
+    assert (
+        resolve_thinking_style(
+            "auto",
+            url="https://api.anthropic.com/v1",
+            model_id="claude-sonnet-4-6",
+            thinking_budget_tokens=1024,
+        )
+        == "anthropic"
+    )
+
+    # 2. apply_thinking_style attaches budget_tokens ONLY when style == 'anthropic'.
+    openai_body: dict = {}
+    apply_thinking_style(openai_body, style="openai", think=True, thinking_budget_tokens=1024)
+    assert openai_body == {"reasoning_effort": "high"}
+    assert "thinking" not in openai_body
+
+    qwen_body: dict = {}
+    apply_thinking_style(qwen_body, style="qwen", think=True, thinking_budget_tokens=1024)
+    assert qwen_body == {"chat_template_kwargs": {"enable_thinking": True}}
+    assert "thinking" not in qwen_body
+
+    anth_body: dict = {}
+    apply_thinking_style(anth_body, style="anthropic", think=True, thinking_budget_tokens=1024)
+    assert anth_body == {"thinking": {"type": "enabled", "budget_tokens": 1024}}
+
+    # 3. gpt-4* is NOT treated as an OpenAI reasoning-effort model prefix; o1/o3/o4/gpt-5/gpt-6 are.
+    assert resolve_thinking_style("auto", url="http://127.0.0.1:8080", model_id="gpt-4o") == "qwen"
+    for reasoning_model in ("o1", "o3-mini", "o4-mini", "gpt-5", "gpt-6", "openai/gpt-5"):
+        assert (
+            resolve_thinking_style("auto", url="http://127.0.0.1:8080", model_id=reasoning_model)
+            == "openai"
+        )

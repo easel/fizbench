@@ -1,12 +1,12 @@
-# lucebench metrics — what each field means
+# fizbench metrics — what each field means
 
 A short reference so the next person scanning a `result.json` doesn't
 misread `semantic_hint_rate` as the headline score (as has happened more
 than once).
 
 For background on the schema versioning, see
-[`src/lucebench/schema.py`](../src/lucebench/schema.py); for the
-re-grading flow, see [`src/lucebench/regrade.py`](../src/lucebench/regrade.py).
+[`src/fizbench/schema.py`](../src/fizbench/schema.py); for the
+re-grading flow, see [`src/fizbench/regrade.py`](../src/fizbench/regrade.py).
 
 ---
 
@@ -68,7 +68,7 @@ grader, so the field never had a real meaning — but it sat next to
 `strict_pass_rate` in the JSON and got misread repeatedly as "the
 semantic score crashed."
 
-`lucebench.normalize.normalize_result` drops this field on load. New
+`fizbench.normalize.normalize_result` drops this field on load. New
 runs do not emit it. **If you wire a real semantic judge in the
 future**, emit its score under
 `metrics["semantic_judge"][<judge_id>]["pass_rate"]` instead — do NOT
@@ -119,7 +119,7 @@ quality win.
 ### `schema_version` (top-level)
 
 Bumps when the canonical result shape changes
-(`lucebench.schema.SCHEMA_VERSION`). Currently `1`.
+(`fizbench.schema.SCHEMA_VERSION`). Currently `2`.
 
 ### `grader_version` (top-level)
 
@@ -150,4 +150,4 @@ interpretation in `metrics["pass_rate_unit"]` so a downstream consumer
 can audit it.
 
 Never read `result["pass_rate"]` directly — go through
-`lucebench.normalize.normalize_result`.
+`fizbench.normalize.normalize_result`.

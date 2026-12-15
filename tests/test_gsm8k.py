@@ -9,8 +9,8 @@ format_error vs failed split.
 
 from __future__ import annotations
 
-from lucebench.areas import gsm8k
-from lucebench.cli import AREAS
+from fizbench.areas import gsm8k
+from fizbench.cli import AREAS
 
 
 def test_gsm8k_cases_load():

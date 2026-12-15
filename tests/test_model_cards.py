@@ -1,6 +1,6 @@
 """Card-registry unit tests — normalization, resolution, capability gate.
 
-Pins the contract of ``lucebench.model_cards``:
+Pins the contract of ``fizbench.model_cards``:
 
   * ``normalize_model_card_stem`` corpus (the doc's required corpus:
     ``qwen/qwen3.6-27b:free``, provider prefixes, version/quant suffixes,
@@ -10,7 +10,7 @@ Pins the contract of ``lucebench.model_cards``:
     → capable; bare card → not.
 
 The bundled-lookup test depends on ``qwen3.6-27b.json`` being present under
-``lucebench/_model_cards/``. If package data is absent, lookup degrades to
+``fizbench/_model_cards/``. If package data is absent, lookup degrades to
 ``"none"`` and the bundled-hit assertion is skipped.
 """
 
@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import pytest
 
-from lucebench.model_cards import (
+from fizbench.model_cards import (
     _bundled_cards,
     card_is_thinking_capable,
     normalize_model_card_stem,

@@ -1,16 +1,12 @@
 [project]
-name = "lucebench"
-# Version is derived from git tags via hatch-vcs (see [tool.hatch.version]
-# below). Tag `v0.2.7` → release version `0.2.7`. Commits past a tag get
-# a `.devN+g<sha>` suffix so dev installs are visibly distinct from
-# releases. Single source of truth: the git tag.
-dynamic = ["version"]
-description = "Capability benchmarks for chat-completion endpoints (ds4-eval, HumanEval, long-context, forge)"
+name = "fizbench"
+version = "0.3.0"
+description = "Capability, telemetry, and Power-calibration benchmarks for chat/responses/agent endpoints"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 authors = [{ name = "Erik LaBianca", email = "erik@telepathdata.com" }]
-keywords = ["llm", "benchmark", "evaluation", "chat-completion", "reasoning"]
+keywords = ["llm", "benchmark", "evaluation", "chat-completion", "reasoning", "fizbench"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -21,18 +17,16 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
-# anthropic is a hard dep — the bench targets servers that expose
-# Anthropic-compatible `/v1/messages` (dflash does), and the forge area
-# already needs the SDK to drive its tool-calling scenarios. Making it
-# optional just created install-time surprise.
-dependencies = [
-    "anthropic>=0.40.0",
-]
+# Core runtime is strictly stdlib-only. Optional heavy SDKs live under extras.
+dependencies = []
 
 [project.optional-dependencies]
-# Empty alias for older install commands (`pip install 'lucebench[forge]'`
-# or historical `luce-bench[forge]`).
-forge = []
+forge = [
+    "anthropic>=0.40.0",
+]
+judge = [
+    "anthropic>=0.40.0",
+]
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
@@ -40,15 +34,21 @@ dev = [
 ]
 
 [project.scripts]
-# Primary names match the distribution + import package (no hyphen).
-# Hyphenated entry points remain as permanent back-compat aliases.
-lucebench = "lucebench.cli:main"
-luce-bench = "lucebench.cli:main"
-lucebench-probe = "lucebench.probe:main"
-luce-bench-probe = "lucebench.probe:main"
-# Also available as `lucebench regrade` subcommand of the main CLI.
-lucebench-regrade = "lucebench.regrade:main"
-luce-bench-regrade = "lucebench.regrade:main"
+# Primary fizbench entry points.
+fizbench = "fizbench.cli:main"
+fizbench-probe = "fizbench.probe:main"
+fizbench-report = "fizbench.report:main"
+fizbench-regrade = "fizbench.regrade:main"
+fizbench-calibrate = "fizbench.calibrate:main"
+# Backwards-compatibility aliases for existing lucebench / luce-bench scripts.
+lucebench = "fizbench.cli:main"
+luce-bench = "fizbench.cli:main"
+lucebench-probe = "fizbench.probe:main"
+luce-bench-probe = "fizbench.probe:main"
+lucebench-report = "fizbench.report:main"
+luce-bench-report = "fizbench.report:main"
+lucebench-regrade = "fizbench.regrade:main"
+luce-bench-regrade = "fizbench.regrade:main"
 
 [project.urls]
 Homepage = "https://github.com/easel/lucebench"
@@ -56,40 +56,25 @@ Repository = "https://github.com/easel/lucebench"
 Issues = "https://github.com/easel/lucebench/issues"
 
 [build-system]
-requires = ["hatchling", "hatch-vcs"]
+requires = ["hatchling"]
 build-backend = "hatchling.build"
 
-[tool.hatch.version]
-source = "vcs"
-# Untagged checkouts resolve to this rather than 0.0.0.dev0.
-fallback-version = "0.2.7.dev0"
-# Accept historical monorepo-style tags (luce-bench-v0.2.7) and plain vX.Y.Z.
-raw-options.tag_regex = '''^(?:luce-bench-)?v(?P<version>\d+\.\d+\.\d+)$'''
-
-[tool.hatch.build.hooks.vcs]
-# Build hook writes the resolved version into src/lucebench/_version.py
-# so `__init__.py` can `from lucebench._version import __version__`.
-version-file = "src/lucebench/_version.py"
-
 [tool.hatch.build.targets.wheel]
-packages = ["src/lucebench"]
+packages = ["src/fizbench", "src/lucebench"]
 
-# Fixtures live under src/lucebench/fixtures, so they're auto-included
+# Fixtures live under src/fizbench/fixtures, so they're auto-included
 # as package data. No force-include needed (would duplicate entries).
 
 [tool.hatch.build.targets.sdist]
-include = ["src/lucebench", "README.md", "LICENSE", "NOTICE", "tests", "scripts"]
+include = ["src/fizbench", "src/lucebench", "README.md", "LICENSE", "NOTICE", "tests", "scripts"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py310"
 # Vendored upstream code is preserved verbatim — exclude from lint so
-# we don't accumulate style noise we don't own. Re-include if we ever
-# fork upstream meaningfully.
+# we don't accumulate style noise we don't own.
 extend-exclude = [
-    "src/lucebench/fixtures/forge_eval",
-    # hatch-vcs writes this at install/build time; not a hand-edited source file.
-    "src/lucebench/_version.py",
+    "src/fizbench/fixtures/forge_eval",
 ]
 
 [tool.ruff.lint]

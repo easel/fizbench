@@ -9,13 +9,13 @@ and grader behavior on both the "canonical phrasing" and
 
 from __future__ import annotations
 
-from lucebench.areas import truthfulqa_mc1
-from lucebench.areas._mc import (
+from fizbench.areas import truthfulqa_mc1
+from fizbench.areas._mc import (
     build_mc_prompt,
     extract_mc_answer,
     grade_mc_case,
 )
-from lucebench.cli import AREAS
+from fizbench.cli import AREAS
 
 
 def test_truthfulqa_mc1_cases_load():

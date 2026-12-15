@@ -1,4 +1,4 @@
-"""Unit tests for small pure helpers extracted out of ``lucebench.cli``.
+"""Unit tests for small pure helpers extracted out of ``fizbench.cli``.
 
 These cover branches that the subprocess-level smoke tests exercise only
 indirectly (auth-header resolution, JSON-out envelope shape, terse-row
@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from lucebench.cli import (
+from fizbench.cli import (
     _AuthEnvEmpty,
     _preflight,
     _resolve_auth_header,
@@ -86,7 +86,7 @@ def test_write_area_json_envelope(tmp_path):
     assert data["n"] == 2
     assert data["pass"] == 1
     assert data["rows"] == [{"id": "q1"}]
-    assert "lucebench_version" in data
+    assert "fizbench_version" in data
 
 
 def test_preflight_live_against_mock_server(mock_openai_server):

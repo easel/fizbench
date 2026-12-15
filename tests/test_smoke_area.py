@@ -9,8 +9,8 @@ fix.
 
 from __future__ import annotations
 
-from lucebench.areas import smoke
-from lucebench.cli import AREAS, _preflight
+from fizbench.areas import smoke
+from fizbench.cli import AREAS, _preflight
 
 
 def test_smoke_cases_load():
@@ -103,6 +103,6 @@ def test_preflight_unreachable_fails_fast():
     ok, lines, _server_honors, _card = _preflight("http://127.0.0.1:1", timeout_s=2)
     assert ok is False
     # First line is the header, second is the liveness check — must be ✗.
-    assert lines[0].startswith("[lucebench] preflight")
+    assert lines[0].startswith("[fizbench] preflight")
     assert "✗" in lines[1] or "FAIL" in lines[1]
     assert "liveness" in lines[1]

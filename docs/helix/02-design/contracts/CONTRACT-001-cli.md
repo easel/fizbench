@@ -19,8 +19,8 @@ ddx:
 **Contract ID**: CONTRACT-001  
 **Type**: CLI  
 **Version**: v1  
-**Status**: complete (as-built external surface)  
-**Related**: PRD FR-1..12, FR-19, FR-25; FEAT-001..003; levels module
+**Status**: active (`fizbench` v0.3.0+)  
+**Related**: PRD FR-1..5; FEAT-001..003, FEAT-005, FEAT-006; levels module
 
 ## Purpose
 
@@ -29,14 +29,16 @@ rely on for endpoint capability runs without reading `cli.py`.
 
 ## Scope and Boundaries
 
-- **In scope**: console scripts `lucebench` (primary) and `luce-bench`
-  (alias); subcommands `snapshot`, `report`, `regrade`, `submit-baseline`;
-  primary bench flags listed below; progressive levels; `--areas all`
-  membership policy.
+- **In scope**: console scripts `fizbench` (primary), `fizbench-probe`,
+  `fizbench-report`, `fizbench-regrade`, and back-compat aliases (`lucebench`,
+  `luce-bench`, `lucebench-probe`, `luce-bench-probe`, `lucebench-report`,
+  `luce-bench-report`, `lucebench-regrade`, `luce-bench-regrade`); subcommands
+  `snapshot`, `report`, `regrade`, `submit-baseline`; primary bench flags
+  listed below; progressive levels; `--areas all` membership policy.
 - **Out of scope**: exact HTTP request body shapes; library import
   stability (provisional — separate future contract); probe CLI full
   flag set (documented by `--help`); judge backend env var catalogs.
-- **Owning system**: lucebench package entry points.
+- **Owning system**: `fizbench` package entry points.
 
 ## Normative Surface
 
@@ -44,12 +46,14 @@ rely on for endpoint capability runs without reading `cli.py`.
 
 | Element | Type / Shape | Required | Rules | Notes |
 |---------|---------------|----------|-------|-------|
-| `lucebench` | console script | yes | maps to `lucebench.cli:main` | primary name |
-| `luce-bench` | console script | yes | alias of `lucebench` | permanent back-compat |
-| `lucebench-probe` | console script | yes | `lucebench.probe:main` | |
-| `luce-bench-probe` | console script | yes | alias of probe | back-compat |
-| `lucebench-regrade` | console script | yes | `lucebench.regrade:main` | also `lucebench regrade` |
-| `luce-bench-regrade` | console script | yes | alias of regrade | back-compat |
+| `fizbench` | console script | yes | maps to `fizbench.cli:main` | primary CLI |
+| `fizbench-probe` | console script | yes | `fizbench.probe:main` | primary probe |
+| `fizbench-report` | console script | yes | `fizbench.report:main` | primary report |
+| `fizbench-regrade` | console script | yes | `fizbench.regrade:main` | also `fizbench regrade` |
+| `lucebench`, `luce-bench` | console script | yes | alias of `fizbench` | back-compat |
+| `lucebench-probe`, `luce-bench-probe` | console script | yes | alias of `fizbench-probe` | back-compat |
+| `lucebench-report`, `luce-bench-report` | console script | yes | alias of `fizbench-report` | back-compat |
+| `lucebench-regrade`, `luce-bench-regrade` | console script | yes | alias of `fizbench-regrade` | back-compat |
 
 ### Subcommands (first argv token)
 
@@ -81,7 +85,7 @@ applies.
 |---------|------|----------|-------|-------|
 | `--areas` | string | no | default when omitted: `smoke` | comma list or literal `all` |
 | `--area` | enum | no | **deprecated**; MUST NOT combine with `--areas` | prints deprecation note |
-| Valid area names | enum | — | `smoke`, `ds4-eval`, `gsm8k`, `truthfulqa-mc1`, `hellaswag`, `code`, `longctx`, `agent`, `agent_recorded`, `agent_recorded_v1`, `forge` | unknown name → argparse error |
+| Valid area names | enum | — | `smoke`, `ds4-eval`, `gsm8k`, `truthfulqa-mc1`, `hellaswag`, `code`, `code-exec`, `longctx`, `agent`, `agent_recorded`, `agent_recorded_v1`, `forge` | unknown name → argparse error; `code-exec` aliases `code` |
 
 #### `--areas all` membership (normative policy)
 
@@ -119,17 +123,21 @@ explicitly.
 | `--no-fail-fast` | flag | no | continue after connection errors in multi-area | default fail-fast on |
 | `--parallel` | int | no | default `1`; MUST be ≥ 1 | raise only for stateless gateways |
 
-### Primary bench — sampling and thinking (optional)
+### Primary bench — sampling, streaming, and thinking (optional)
 
 | Element | Type | Required | Rules |
 |---------|------|----------|-------|
+| `--stream` / `--no-stream` | flag | no | default `False` (non-streaming); `--stream` enables SSE TTFT & prefill/decode timing |
 | `--temperature`, `--top-p`, `--top-k` | number | no | omit from request when unset (server defaults) |
 | `--no-card-sampling` | flag | no | do not apply model-card sampling block |
 | `--think` / `--no-think` | flag | no | force think mode |
+| `--thinking-style` | `auto`\|`openai`\|`anthropic`\|`qwen`\|`off` | no | default `auto`; sends only the matching provider parameter |
 | `--prompt-thinking-control` | `auto`\|`on`\|`off` | no | default `auto` |
-| `--reasoning-effort` | `low`\|`medium`\|`high` | no | default `high`; do not pool scores across tiers |
-| `--thinking-budget-tokens` | int | no | Anthropic-shape budget when think |
-| `--client-thinking-budget` | int | no | client abort mode — separate benchmark mode |
+| `--reasoning-effort` | `low`\|`medium`\|`high` | no | default `high`; used by `openai` thinking style |
+| `--thinking-budget-tokens` | int | no | Anthropic-shape budget when think (`anthropic` style) |
+| `--client-thinking-budget` | int | no | client abort mode — separate benchmark mode (auto-enables streaming) |
+| `--longctx-tier` | `quick`\|`full` | no | default `full` (32k–256k); `quick` selects 32k & 64k |
+| `--forge-transport` | `auto`\|`openai`\|`anthropic` | no | default `auto` (`openai` stdlib `/v1/chat/completions` except `api.anthropic.com`) |
 
 ### agent_recorded-only flags
 
@@ -144,7 +152,7 @@ On primary bench runs (not `--list-models`), the harness MUST print as
 the first stdout line:
 
 ```text
-[lucebench] v<version>
+[fizbench] v<version>
 ```
 
 where `<version>` is the package version (hatch-vcs / installed dist).
@@ -231,7 +239,9 @@ lucebench snapshot --level level1 --base-url http://127.0.0.1:8000 --name post-p
 
 ## Non-Normative Notes
 
-- Implementation lives in `src/lucebench/cli.py`, `snapshot.py`, `levels.py`.
+- Implementation lives in `src/fizbench/cli.py`, `snapshot.py`, `levels.py`
+  (`lucebench` console scripts and `lucebench` package shim remain back-compat
+  aliases).
 - Help text for `--areas all` may lag the full area list; membership
   table above is authoritative for this Contract.
 - PyPI install path is an ops concern (runbook), not CLI shape.
