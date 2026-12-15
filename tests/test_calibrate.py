@@ -8,6 +8,7 @@ export/validation and the opt-in ``--records-out`` CLI flags.
 from __future__ import annotations
 
 import json
+import math
 import re
 import subprocess
 import sys
@@ -28,6 +29,7 @@ from fizbench.calibrate import (
     METHOD,
     OVERRIDE_REASON_LOCAL_FREE,
     PARTIAL_COVERAGE_NOTE,
+    _normalize_zero,
     _reject_content_leaks,
     aggregate_results,
     build_calibration_records,
@@ -1109,17 +1111,22 @@ def _record_row(
     model: str = "free-x",
     think: bool | None = False,
     quant: str | None = None,
+    backend: str | None = None,
+    style: str = "auto",
     timestamp: str | None = "2026-12-15T04:55:20Z",
     wall_seconds: float | None = None,
     completion_tokens: int | None = None,
     decode_ms: float | None = None,
+    decode_tokens_per_sec: float | None = None,
 ) -> dict[str, object]:
     row: dict[str, object] = {
         "area": area,
         "model": model,
         "score": {"passed": passed, "total": total},
-        "metadata": {"think": think, "quant": quant, "thinking_style": "auto"},
+        "metadata": {"think": think, "quant": quant, "thinking_style": style},
     }
+    if backend is not None:
+        row["backend"] = backend
     if timestamp is not None:
         row["timestamp"] = timestamp
     timing: dict[str, object] = {}
@@ -1127,6 +1134,8 @@ def _record_row(
         timing["wall_seconds"] = wall_seconds
     if decode_ms is not None:
         timing["decode_ms"] = decode_ms
+    if decode_tokens_per_sec is not None:
+        timing["decode_tokens_per_sec"] = decode_tokens_per_sec
     if timing:
         row["timing"] = timing
     if completion_tokens is not None:
@@ -1214,6 +1223,8 @@ def test_build_records_quant_label_resolution_and_override():
     assert all(r["quant_label"] == "q8_k" for r in overridden)
     unknown = build_calibration_records([_record_row("reasoning", 1, 1, quant="unknown")])
     assert all("quant_label" not in r for r in unknown)
+    blank_quant = build_calibration_records([_record_row("reasoning", 1, 1, quant="  ")])
+    assert all("quant_label" not in r for r in blank_quant)
     # Explicit override wins even when the group has no measured quant.
     forced = build_calibration_records(
         [_record_row("reasoning", 1, 1, quant=None)], quant_label="fp16"
@@ -1222,23 +1233,175 @@ def test_build_records_quant_label_resolution_and_override():
     assert validate_calibration_records(forced) == []
 
 
+def test_build_records_backend_never_promotes_to_quant_label():
+    # P2-1: ``backend`` alone must NEVER become ``quant_label``; without an
+    # explicit ``quant`` metadata value the field stays omitted (Go omitempty).
+    llama = build_calibration_records(
+        [_record_row("reasoning", 1, 1, backend="llamacpp", think=None)]
+    )
+    assert all("quant_label" not in r for r in llama)
+    meta_backend = build_calibration_records(
+        [
+            {
+                "area": "reasoning",
+                "model": "free-x",
+                "score": {"passed": 1, "total": 1},
+                "metadata": {"think": None, "backend": "vllm"},
+            }
+        ]
+    )
+    assert all("quant_label" not in r for r in meta_backend)
+    assert validate_calibration_records(llama) == []
+    # ``group_key`` still pools by backend (manifest v5 grouping untouched), so
+    # backend-only and no-quant rows of one model stay separate groups while
+    # both export without any quant label.
+    separated = build_calibration_records(
+        [
+            _record_row("reasoning", 1, 1, backend="llamacpp"),
+            _record_row("math", 1, 1, model="other-x"),
+        ]
+    )
+    by_suite = {(r["suite"]): r for r in separated}
+    assert "quant_label" not in by_suite["fizbench/reasoning:think-off"]
+    assert "quant_label" not in by_suite["fizbench/math:think-off"]
+    # An explicit --quant-label override still applies on top of backend-only rows.
+    forced = build_calibration_records(
+        [_record_row("reasoning", 1, 1, backend="llamacpp")], quant_label="cuda-fp16"
+    )
+    assert all(r["quant_label"] == "cuda-fp16" for r in forced)
+
+
+def test_build_records_rejects_blank_and_mixed_quant_overrides():
+    rows = [_record_row("reasoning", 1, 1)]
+    for blank in ("", "   ", "\t\n"):
+        with pytest.raises(ValueError, match="non-empty string once stripped"):
+            build_calibration_records(rows, quant_label=blank)
+
+
+def test_build_records_rejects_slot_collisions_with_guidance():
+    # P2-2: distinct groups collapsing onto one (model_id, suite, quant_label)
+    # slot must raise instead of shipping records fizeau would dedup away.
+    style_clash = [
+        _record_row("reasoning", 1, 1, think=True, style="qwen"),
+        _record_row("reasoning", 1, 1, think=True, style="chatml"),
+    ]
+    with pytest.raises(ValueError) as excinfo:
+        build_calibration_records(style_clash)
+    message = str(excinfo.value)
+    assert "(model_id, suite, quant_label)" in message
+    assert "--thinking-mode" in message and "--quant" in message
+    assert "--quant-label" in message
+    # Global --quant-label override collapsing differing backends/quants.
+    quant_clash = [
+        _record_row("reasoning", 1, 1, quant="q4", backend="llamacpp"),
+        _record_row("reasoning", 1, 1, quant="q8", backend="vllm"),
+    ]
+    with pytest.raises(ValueError, match="collapse"):
+        build_calibration_records(quant_clash, quant_label="mixed")
+    # Unknown think mode with differing styles shares one unsuffixed suite.
+    unknown_clash = [
+        _record_row("reasoning", 1, 1, think=None, style="a"),
+        _record_row("reasoning", 1, 1, think=None, style="b"),
+    ]
+    with pytest.raises(ValueError, match="collision|collapse"):
+        build_calibration_records(unknown_clash)
+
+
 def test_build_records_speed_measured_vs_omitted():
     measured = [
         _record_row(
             "reasoning", 1, 1, decode_ms=500.0, completion_tokens=100
-        ),  # 100 / 0.5 s = 200 tok/s
-        _record_row("code-exec", 1, 1, wall_seconds=2.0, completion_tokens=50),  # 25 tok/s
+        ),  # 100 / 0.5 s = 200 tok/s (decode-only)
+        _record_row("code-exec", 1, 1, wall_seconds=2.0, completion_tokens=50),  # 25 tok/s (wall)
     ]
     records = build_calibration_records(measured)
     by_suite = {r["suite"]: r for r in records}
     assert by_suite["fizbench/reasoning:think-off"]["speed_tokens_per_sec"] == 200.0
     assert by_suite["fizbench/coding:think-off"]["speed_tokens_per_sec"] == 25.0
-    # Composite aggregates only the measured rows.
-    assert by_suite["fizbench/composite:think-off"]["speed_tokens_per_sec"] == round(
-        (200.0 + 25.0) / 2, 2
-    )
+    # P3: the composite mixes decode-only and wall-clock provenance, so it must
+    # omit speed_tokens_per_sec instead of averaging disparate sources.
+    assert "speed_tokens_per_sec" not in by_suite["fizbench/composite:think-off"]
     unmeasured = build_calibration_records([_record_row("reasoning", 1, 1)])
     assert all("speed_tokens_per_sec" not in r for r in unmeasured)
+    assert validate_calibration_records(records) == []
+
+
+def test_build_records_speed_single_provenance_weighted():
+    # Consistent decode-only rows: token-weighted sum(tokens)/sum(decode_s),
+    # NOT the arithmetic mean of per-row rates (mean would be 125.0).
+    decode_rows = [
+        _record_row("reasoning", 1, 1, decode_ms=500.0, completion_tokens=100),  # 200 tok/s
+        _record_row("math", 1, 1, decode_ms=1000.0, completion_tokens=50),  # 50 tok/s
+    ]
+    recs = {r["suite"]: r for r in build_calibration_records(decode_rows)}
+    assert recs["fizbench/reasoning:think-off"]["speed_tokens_per_sec"] == 200.0
+    assert recs["fizbench/math:think-off"]["speed_tokens_per_sec"] == 50.0
+    assert recs["fizbench/composite:think-off"]["speed_tokens_per_sec"] == 100.0
+    # Consistent wall-clock rows: token-weighted sum(tokens)/sum(wall_s),
+    # NOT the arithmetic mean (mean would be 62.5). ``latency_s``/``wall_ms``
+    # aliases feed the same wall-clock provenance.
+    wall_rows = [
+        _record_row("reasoning", 1, 1, wall_seconds=2.0, completion_tokens=50),  # 25 tok/s
+        _record_row("math", 1, 1, wall_seconds=1.0, completion_tokens=100),  # 100 tok/s
+    ]
+    recs = {r["suite"]: r for r in build_calibration_records(wall_rows)}
+    assert recs["fizbench/composite:think-off"]["speed_tokens_per_sec"] == 50.0
+    alias_rows = [
+        {
+            "area": "reasoning",
+            "model": "free-x",
+            "score": {"passed": 1, "total": 1},
+            "metadata": {"think": False},
+            "timing": {"latency_s": 2.0},
+            "tokens": {"output_tokens": 50},
+        },
+        {
+            "area": "math",
+            "model": "free-x",
+            "score": {"passed": 1, "total": 1},
+            "metadata": {"think": False},
+            "timing": {"wall_ms": 1000.0},
+            "tokens": {"output_tokens": 100},
+        },
+    ]
+    recs = {r["suite"]: r for r in build_calibration_records(alias_rows)}
+    assert recs["fizbench/composite:think-off"]["speed_tokens_per_sec"] == 50.0
+    # Server-reported decode rates only: arithmetic mean when tokens can't weight.
+    server_rows = [
+        _record_row("reasoning", 1, 1, decode_tokens_per_sec=10.0),
+        _record_row("math", 1, 1, decode_tokens_per_sec=20.0),
+    ]
+    recs = {r["suite"]: r for r in build_calibration_records(server_rows)}
+    assert recs["fizbench/composite:think-off"]["speed_tokens_per_sec"] == 15.0
+    # decode_ms rows mixed with server-report-only rows disagree on provenance
+    # granularity -> composite omits speed rather than mixing.
+    mixed_decode = [
+        _record_row("reasoning", 1, 1, decode_ms=500.0, completion_tokens=100),
+        _record_row("math", 1, 1, decode_tokens_per_sec=20.0),
+    ]
+    recs = {r["suite"]: r for r in build_calibration_records(mixed_decode)}
+    assert recs["fizbench/reasoning:think-off"]["speed_tokens_per_sec"] == 200.0
+    assert recs["fizbench/math:think-off"]["speed_tokens_per_sec"] == 20.0
+    assert "speed_tokens_per_sec" not in recs["fizbench/composite:think-off"]
+
+
+def test_build_records_normalize_negative_zero_to_plain_zero():
+    # P3: rounding can produce -0.0; the exporter must normalize it so Go-side
+    # consumers never see a negative zero in quality/speed fields.
+    assert repr(_normalize_zero(round(-1e-9, 6))) == "0.0"
+    assert math.copysign(1.0, _normalize_zero(-0.0)) > 0
+    rows = [
+        {
+            "area": "reasoning",
+            "model": "free-x",
+            "score": {"passed": -1, "total": 10**10},
+            "metadata": {"think": False, "quant": None, "thinking_style": "auto"},
+        }
+    ]
+    records = build_calibration_records(rows)
+    for record in records:
+        assert record["quality"] == 0.0
+        assert math.copysign(1.0, record["quality"]) > 0
     assert validate_calibration_records(records) == []
 
 
@@ -1248,6 +1411,18 @@ def test_build_records_captured_at_precedence_and_normalization():
     assert all(r["captured_at"] == "2026-01-02T01:04:05Z" for r in explicit)
     with pytest.raises(ValueError):
         build_calibration_records(rows, captured_at="2026-01-02 03:04:05")
+    # Strict grammar (P2-3): lowercase t/z, missing seconds, padded values,
+    # impossible dates, and out-of-range offsets are all rejected unstripped.
+    for bad in (
+        "2026-01-02t03:04:05z",
+        "2026-01-02T03:04",
+        "2026-01-02T03:04:05",
+        " 2026-01-02T03:04:05Z",
+        "2026-01-02T03:04:05+24:00",
+        "2023-02-29T00:00:00Z",
+    ):
+        with pytest.raises(ValueError):
+            build_calibration_records(rows, captured_at=bad)
     with pytest.raises(ValueError):
         build_calibration_records(rows, suite_prefix="  ")
     unstamped = build_calibration_records([_record_row("reasoning", 1, 1, timestamp=None)])
@@ -1272,6 +1447,22 @@ def test_validate_calibration_records_accepts_valid_list():
     )
     assert validate_calibration_records([_valid_record(quant_label="q4")]) == []
     assert validate_calibration_records([_valid_record(speed_tokens_per_sec=0.0)]) == []
+
+
+def test_validate_calibration_records_accepts_rfc3339_variants():
+    accepted = [
+        "2026-12-15T04:55:20Z",
+        "2026-12-15T04:55:20+05:30",
+        "2026-12-15T04:55:20-08:00",
+        "2026-12-15T04:55:20.5Z",
+        "2026-12-15T04:55:20.123456789Z",  # nanosecond precision allowed
+        "2024-02-29T23:59:59+00:00",  # leap day
+    ]
+    records = [
+        _valid_record(captured_at=value, suite=f"lab/variant-{idx}")
+        for idx, value in enumerate(accepted)
+    ]
+    assert validate_calibration_records(records) == []
 
 
 @pytest.mark.parametrize(
@@ -1299,6 +1490,19 @@ def test_validate_calibration_records_accepts_valid_list():
         (lambda r: r.update(captured_at="2026-12-15T04:55:20"), "captured_at"),
         (lambda r: r.update(captured_at="yesterday"), "captured_at"),
         (lambda r: r.update(captured_at="2026-13-40T00:00:00Z"), "captured_at"),
+        # Strict Go time.RFC3339 grammar (P2-3): no strip/pad/alternate formats.
+        (lambda r: r.update(captured_at="2026-12-15 04:55:20Z"), "captured_at"),
+        (lambda r: r.update(captured_at="2026-12-15t04:55:20z"), "captured_at"),
+        (lambda r: r.update(captured_at="2026-12-15T04:55Z"), "captured_at"),
+        (lambda r: r.update(captured_at=" 2026-12-15T04:55:20Z"), "captured_at"),
+        (lambda r: r.update(captured_at="2026-12-15T04:55:20.1234567890Z"), "captured_at"),
+        (lambda r: r.update(captured_at="2026-13-15T04:55:20Z"), "captured_at"),
+        (lambda r: r.update(captured_at="2026-02-30T04:55:20Z"), "captured_at"),
+        (lambda r: r.update(captured_at="2023-02-29T00:00:00Z"), "captured_at"),
+        (lambda r: r.update(captured_at="2026-12-15T25:00:00Z"), "captured_at"),
+        (lambda r: r.update(captured_at="2026-12-15T04:55:60Z"), "captured_at"),
+        (lambda r: r.update(captured_at="2026-12-15T04:55:20+24:00"), "captured_at"),
+        (lambda r: r.update(captured_at="2026-12-15T04:55:20+05:70"), "captured_at"),
         (lambda r: r.update(prompt="leaked prompt text"), "forbidden content field"),
         (lambda r: r.update(response={"nested": ["raw output"]}), "forbidden content field"),
         (lambda r: r.update(api_key="sk-live-abc"), "sensitive substring"),
@@ -1315,10 +1519,25 @@ def test_validate_calibration_records_rejects_invalid(mutate, expected):
 def test_validate_calibration_records_rejects_duplicates_and_shapes():
     record = _valid_record()
     errors = validate_calibration_records([record, dict(record)])
-    assert any("conflicting duplicate" in err for err in errors)
-    # Different captured_at means no conflicting duplicate.
-    other = _valid_record(captured_at="2026-12-16T04:55:20Z")
-    assert validate_calibration_records([record, other]) == []
+    assert any("exact duplicate record" in err for err in errors)
+    # P2-2: ApplyCalibration dedups per model by (suite, quant_label); a second
+    # entry sharing that slot — even with a different captured_at — collides and
+    # must be rejected instead of silently overwriting.
+    stale = validate_calibration_records(
+        [record, _valid_record(captured_at="2026-12-16T04:55:20Z")]
+    )
+    assert any(
+        "colliding entry shares the same (model_id, suite, quant_label) slot" for err in stale
+    ), stale
+    assert any("ApplyCalibration" in err for err in stale)
+    # Different suite or quant label is a different slot and stays valid.
+    assert validate_calibration_records([record, _valid_record(suite="lab/math")]) == []
+    assert (
+        validate_calibration_records(
+            [record, _valid_record(quant_label="q4", suite="lab/reasoning:think-off")]
+        )
+        == []
+    )
     assert validate_calibration_records([])[0].startswith("records must be")
     assert validate_calibration_records({})[0].startswith("records must be")
     errors = validate_calibration_records(["nope"])
@@ -1441,13 +1660,92 @@ def test_cli_records_only_without_output_or_catalog_version(tmp_path):
     assert all(r["captured_at"] == "2026-12-15T00:00:00Z" for r in records)
 
 
-def test_cli_records_invalid_captured_at_exits_2(tmp_path):
+@pytest.mark.parametrize(
+    "bad_timestamp",
+    [
+        "2026-12-15",
+        "2026-12-15T04:55:20",  # no zone
+        "2026-12-15 04:55:20Z",  # space separator
+        "2026-12-15t04:55:20z",  # lowercase
+        "2026-12-15T04:55Z",  # seconds required
+        " 2026-12-15T04:55:20Z",  # no strip
+        "2026-12-15T04:55:20.1234567890Z",  # >9 fraction digits
+        "2026-02-30T04:55:20Z",  # impossible calendar date
+        "2026-12-15T25:00:00Z",  # hour out of range
+        "2026-12-15T04:55:20+24:00",  # offset out of range
+    ],
+)
+def test_cli_records_invalid_captured_at_exits_2(tmp_path, bad_timestamp):
     inp = _write_envelope(tmp_path, "rows.json", [_record_row("reasoning", 1, 1)])
     out = tmp_path / "records.json"
-    proc = _run_cli("--input", inp, "--records-out", str(out), "--captured-at", "2026-12-15")
+    proc = _run_cli("--input", inp, "--records-out", str(out), "--captured-at", bad_timestamp)
     assert proc.returncode == 2
     assert "RFC 3339" in proc.stderr
     assert not out.exists()
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\t"])
+def test_cli_records_blank_quant_label_exits_2(tmp_path, blank):
+    inp = _write_envelope(tmp_path, "rows.json", [_record_row("reasoning", 1, 1)])
+    out = tmp_path / "records.json"
+    proc = _run_cli("--input", inp, "--records-out", str(out), "--quant-label", blank)
+    assert proc.returncode == 2
+    assert "non-empty string once stripped" in proc.stderr
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("bad_prefix", ["", "a b", "a\tb", "a:b", "a#b", " fizbench "])
+def test_cli_records_invalid_suite_prefix_exits_2(tmp_path, bad_prefix):
+    inp = _write_envelope(tmp_path, "rows.json", [_record_row("reasoning", 1, 1)])
+    out = tmp_path / "records.json"
+    proc = _run_cli("--input", inp, "--records-out", str(out), "--suite-prefix", bad_prefix)
+    assert proc.returncode == 2
+    assert "whitespace" in proc.stderr or "suite_prefix" in proc.stderr
+    assert not out.exists()
+
+
+def test_cli_records_slot_collision_rows_exit_2_with_guidance(tmp_path):
+    # Distinct groups for one model can never reach the record writer without
+    # narrowing: the ambiguity guard exits 2 first, and even a filtered single
+    # variant must not silently overwrite sibling slots downstream.
+    rows = [
+        _record_row("reasoning", 1, 1, think=True, style="qwen"),
+        _record_row("reasoning", 1, 1, think=True, style="chatml"),
+    ]
+    inp = _write_envelope(tmp_path, "rows.json", rows)
+    out = tmp_path / "records.json"
+    proc = _run_cli("--input", inp, "--records-out", str(out))
+    assert proc.returncode == 2
+    assert "--thinking-mode" in proc.stderr and "--quant" in proc.stderr
+    assert not out.exists()
+
+
+def test_cli_records_global_quant_label_collapsing_groups_exit_2(tmp_path):
+    # Rows carrying distinct measured quants behind one global override would
+    # collapse onto one slot; narrowing via --quant fixes it.
+    rows = [
+        _record_row("reasoning", 1, 1, quant="q4", backend="llamacpp"),
+        _record_row("math", 1, 1, quant="q8", backend="vllm"),
+    ]
+    inp = _write_envelope(tmp_path, "rows.json", rows)
+    out = tmp_path / "records.json"
+    proc = _run_cli("--input", inp, "--records-out", str(out), "--quant-label", "mixed")
+    assert proc.returncode == 2
+    narrowed = tmp_path / "narrowed.json"
+    proc = _run_cli(
+        "--input",
+        inp,
+        "--records-out",
+        str(narrowed),
+        "--quant",
+        "q4",
+        "--quant-label",
+        "fp16",
+    )
+    assert proc.returncode == 0, proc.stderr
+    records = json.loads(narrowed.read_text())
+    assert all(r["quant_label"] == "fp16" for r in records)
+    assert validate_calibration_records(records) == []
 
 
 def test_cli_still_requires_output_or_records_out(tmp_path):

@@ -121,22 +121,44 @@ stdlib-only JSON (`allow_nan=False`) and YAML formatters). Each record mirrors
 the Go struct exactly:
 
 - `model_id`: trimmed non-empty group model.
-- `quant_label`: omitted unless a measured quant is present (or an explicit
-  `--quant-label` override); the `group_key` `"default"` placeholder and
-  `"unknown"` never fabricate a label (Go `omitempty`).
+- `quant_label`: omitted unless an explicit row-level `quant` metadata value is
+  present or a non-empty `--quant-label` override (stripped) is given; the
+  `group_key` `"default"` placeholder and `"unknown"` never fabricate a label,
+  and a row's `backend` alone is **never** promoted into `quant_label`
+  (backends may pool under one group without quantizing it). Whitespace-only
+  overrides are rejected (CLI exit `2`). More than one distinct explicit quant
+  inside a single group raises `ValueError`; `group_key` grouping itself is
+  unchanged (Go `omitempty`).
 - `quality`: the **unrounded** area pass rate / composite percentage divided by
   `100.0`, cleanly rounded to 6 decimals, within `[0.0, 1.0]`.
 - `n_graded`: int > 0; areas with no graded items are skipped entirely.
 - `speed_tokens_per_sec`: emitted only when measured from timing plus
-  output-token fields on the input envelopes (server decode split first, then
-  server-reported `decode_tokens_per_sec`, then wall-clock throughput); never
-  fabricated.
+  output-token fields on the input envelopes, from a **single provenance per
+  record**: decode-only token-weighted `sum(tokens)/sum(decode_s)` first, then
+  the arithmetic mean of server-reported `decode_tokens_per_sec` when every
+  row carries one, else wall-clock weighted `sum(tokens)/sum(wall_s)`
+  (`wall_seconds`/`latency_s`/`wall_ms`). Decode-only and wall-clock
+  measurements are never averaged together; mixed-provenance composites omit
+  the field rather than fabricate a blended rate. Rounded values normalize
+  `-0.0` to `0.0`; never fabricated.
 - `suite`: `f"{suite_prefix}/{area}"` per graded area **plus** one
   `f"{suite_prefix}/composite"` record per calibration group, each suffixed
   `:think-on`/`:think-off` when the resolved thinking mode is `on`/`off` so
   both variants never overwrite each other in `ApplyCalibration`'s
-  `(suite, quant_label)` deduplication. Default `suite_prefix = "fizbench"`.
-- `captured_at`: RFC 3339 UTC `Z` timestamp; precedence is explicit
+  `(suite, quant_label)` deduplication. Default `suite_prefix = "fizbench"`;
+  prefixes that are empty or contain whitespace, `:`, or `#` are rejected
+  because they would spoof or corrupt the `:think-on`/`:think-off` suffixes.
+  When distinct calibration groups would collapse onto duplicate
+  `(model_id, suite, quant_label)` slots — differing `thinking_style`, a global
+  `--quant-label` override masking differing backends/quants, or unknown think
+  mode — `build_calibration_records` raises `ValueError` with guidance to
+  narrow via `--thinking-mode`/`--quant` or drop the override instead of
+  emitting records that overwrite each other downstream.
+- `captured_at`: strict Go `time.RFC3339` grammar
+  `YYYY-MM-DDTHH:MM:SS[.fraction{1,9}](Z|±HH:MM)` — no stripping, padding,
+  space separators, lowercase `t`/`z`, or missing seconds — with manual
+  calendar, clock, and offset-range validation (works identically on Python
+  3.10–3.13+); precedence is explicit
   `--captured-at`, else the latest valid input-envelope timestamp normalized to
   UTC, else current UTC time.
 - `method`: always the exact literal `"empirical_calibration"` required by
@@ -147,10 +169,15 @@ CLI flags (all opt-in; behavior without them is unchanged): `--records-out
 `.yaml`/`.yml` vs `.json` extension, overridable with `--records-format`)
 and exits `2` when `validate_calibration_records` reports any error;
 `--suite-prefix`, `--quant-label`, and `--captured-at` control naming, the
-quantization label, and the capture timestamp respectively. Validation enforces
+quantization label, and the capture timestamp respectively; all three reject
+malformed values with exit `2` (empty/whitespace prefix, whitespace-only label,
+non-strict timestamp). Validation enforces
 the strict field allowlist, type/range rules (`bool` never counts as a number),
-RFC 3339 timezone-required timestamps, duplicate `(model_id, suite,
-quant_label, captured_at)` conflicts, and zero content-leak keys or sensitive
+strict RFC 3339 timestamps, duplicate-slot conflicts keyed by
+`(model_id, suite, quant_label)` **regardless of `captured_at`** (distinguishing
+an "exact duplicate record" from a "colliding entry sharing the same slot",
+since `ApplyCalibration` dedups per model by `(suite, quant_label)` and a
+differing timestamp cannot save both), and zero content-leak keys or sensitive
 substrings. The manifest v5 patch path (`--output`, field allowlists,
 `validate_calibration_patch`) is untouched and stays byte-compatible.
 

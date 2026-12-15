@@ -33,7 +33,7 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from typing import Any
 
@@ -95,10 +95,14 @@ _CALIBRATION_RECORD_REQUIRED = _CALIBRATION_RECORD_FIELDS - {"quant_label", "spe
 #: omit ``quant_label`` rather than fabricating one (Go ``omitempty``).
 _QUANT_LABEL_OMIT = frozenset({"", "unknown", "default"})
 
-#: RFC 3339 timestamp shape with an explicit zone (``Z``/``z`` or ±HH:MM);
-#: ``time.Time`` in Go rejects naive timestamps, so the zone is mandatory here.
-_RFC3339_RE = re.compile(
-    r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2})$"
+#: Strict Go ``time.Parse(time.RFC3339, ...)`` grammar: exactly ``T`` as the
+#: date/time separator, mandatory ``HH:MM:SS``, optional 1–9 fractional digits,
+#: and an explicit ``Z`` or ``±HH:MM`` zone (Go rejects naive timestamps).
+#: Nothing is stripped or padded: leading/trailing whitespace, space
+#: separators, lowercase ``t``/``z``, missing seconds, and >9 fractional digits
+#: are all rejected, matching ``easel/fizeau``'s ``time.Time`` contract.
+_RFC3339_STRICT_RE = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$"
 )
 
 #: Substrings rejected anywhere inside exported record keys/values so no secret
@@ -841,19 +845,46 @@ def format_patch_json(manifest: Mapping[str, Any]) -> str:
 
 
 def _parse_rfc3339_utc(value: Any) -> datetime | None:
-    """Parse an RFC 3339 timestamp with explicit zone into UTC; ``None`` invalid."""
+    """Parse a strict Go ``time.RFC3339`` timestamp into UTC; ``None`` invalid.
+
+    Only the exact ``YYYY-MM-DDTHH:MM:SS`` grammar with 1–9 optional fractional
+    digits and an explicit ``Z``/``±HH:MM`` zone is accepted — no stripping or
+    padding, no space separator, no lowercase ``t``/``z``, no missing seconds.
+    Calendar components (month/day incl. leap years), clock ranges, and offset
+    bounds (``0 <= off_h <= 23``, ``0 <= off_m <= 59``) are validated manually
+    so behavior is identical on Python 3.10–3.13+ without relying on
+    ``datetime.fromisoformat`` leniency.
+    """
     if not isinstance(value, str):
         return None
-    text = value.strip()
-    if not _RFC3339_RE.match(text):
+    match = _RFC3339_STRICT_RE.match(value)
+    if match is None:
         return None
+    year, month, day, hour, minute, second = (int(part) for part in match.groups()[:6])
+    frac = match.group(7)
+    zone_text = match.group(8)
     try:
-        parsed = datetime.fromisoformat(text.replace("Z", "+00:00").replace("z", "+00:00"))
+        moment = datetime(
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            int(frac[:6].ljust(6, "0")) if frac else 0,
+        )
     except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return None
-    return parsed.astimezone(timezone.utc)
+        return None  # invalid calendar date or clock component (month, leap day, ...)
+    if zone_text == "Z":
+        offset = timedelta(0)
+    else:
+        off_h = int(zone_text[1:3])
+        off_m = int(zone_text[4:6])
+        if not 0 <= off_h <= 23 or not 0 <= off_m <= 59:
+            return None
+        delta = timedelta(hours=off_h, minutes=off_m)
+        offset = -delta if zone_text[0] == "-" else delta
+    return moment.replace(tzinfo=timezone(offset)).astimezone(timezone.utc)
 
 
 def _format_utc_z(moment: datetime) -> str:
@@ -869,30 +900,87 @@ def _numeric_positive(value: Any) -> float | None:
     return num if math.isfinite(num) and num > 0 else None
 
 
-def _row_speed_tokens_per_sec(record: Mapping[str, Any]) -> float | None:
-    """Measured decode throughput for one row; ``None`` when unmeasured.
+def _row_completion_tokens(record: Mapping[str, Any]) -> float | None:
+    """Measured completion/output token count for one row; ``None`` unmeasured."""
+    tokens = record.get("tokens")
+    candidates: list[Any] = []
+    if isinstance(tokens, Mapping):
+        candidates.extend([tokens.get("completion_tokens"), tokens.get("output_tokens")])
+    candidates.extend([record.get("completion_tokens"), record.get("output_tokens")])
+    for value in candidates:
+        num = _numeric_positive(value)
+        if num is not None:
+            return num
+    return None
 
-    Strictly derived from measured timing plus output-token fields present on
-    the input envelope — server decode split first, then server-reported
-    ``decode_tokens_per_sec``, then wall-clock throughput — never fabricated.
+
+def _row_wall_seconds(timing: Mapping[str, Any]) -> float | None:
+    """Wall-clock latency in seconds from ``wall_seconds``/``latency_s``/``wall_ms``."""
+    for key in ("wall_seconds", "latency_s"):
+        wall = _numeric_positive(timing.get(key))
+        if wall is not None:
+            return wall
+    wall_ms = _numeric_positive(timing.get("wall_ms"))
+    return wall_ms / 1000.0 if wall_ms is not None else None
+
+
+def _row_speed_evidence(record: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Provenance-tagged decode-throughput evidence for one row; ``None`` when
+    unmeasured.
+
+    Kinds: ``"decode"`` (``decode_ms > 0`` plus measured completion tokens),
+    ``"server_decode"`` (server-reported ``decode_tokens_per_sec > 0``), or
+    ``"wall"`` (wall-clock latency plus measured completion tokens) — strictly
+    derived from measured timing plus output-token fields present on the input
+    envelope, never fabricated.
     """
     timing = record.get("timing")
     timing = timing if isinstance(timing, Mapping) else {}
-    tokens = record.get("tokens")
-    completion = tokens.get("completion_tokens") if isinstance(tokens, Mapping) else None
-    if completion is None:
-        completion = record.get("completion_tokens")
-    completion = _numeric_positive(completion)
+    tokens = _row_completion_tokens(record)
     decode_ms = _numeric_positive(timing.get("decode_ms"))
-    if completion is not None and decode_ms is not None:
-        return completion / (decode_ms / 1000.0)
+    if tokens is not None and decode_ms is not None:
+        return {"kind": "decode", "tokens": tokens, "seconds": decode_ms / 1000.0}
     server_tps = _numeric_positive(timing.get("decode_tokens_per_sec"))
     if server_tps is not None:
-        return server_tps
-    wall_s = _numeric_positive(timing.get("wall_seconds"))
-    if completion is not None and wall_s is not None:
-        return completion / wall_s
+        return {"kind": "server_decode", "tokens_per_sec": server_tps}
+    wall_s = _row_wall_seconds(timing)
+    if tokens is not None and wall_s is not None:
+        return {"kind": "wall", "tokens": tokens, "seconds": wall_s}
     return None
+
+
+def _single_provenance_speed(evidence: Sequence[Mapping[str, Any]]) -> float | None:
+    """One consistent throughput across contributing rows; ``None`` when mixed.
+
+    Decode-only provenance wins: token-weighted ``sum(tokens) / sum(decode_s)``
+    when every contributing row carries ``decode_ms`` + completion tokens,
+    else the arithmetic mean of ``decode_tokens_per_sec`` when every row
+    carries it. Otherwise pure wall-clock provenance computes token-weighted
+    ``sum(tokens) / sum(wall_s)``. Mixed decode-only and wall-clock rows (or
+    incomplete decode coverage) never average into one record.
+    """
+    if not evidence:
+        return None
+    kinds = {str(row["kind"]) for row in evidence}
+    if kinds <= {"decode", "server_decode"}:
+        if kinds == {"decode"}:
+            total_tokens = sum(float(row["tokens"]) for row in evidence)
+            total_seconds = sum(float(row["seconds"]) for row in evidence)
+            return total_tokens / total_seconds if total_seconds > 0 else None
+        if kinds == {"server_decode"}:
+            values = [float(row["tokens_per_sec"]) for row in evidence]
+            return sum(values) / len(values)
+        return None  # decode_ms rows and server-report-only rows disagree
+    if kinds == {"wall"}:
+        total_tokens = sum(float(row["tokens"]) for row in evidence)
+        total_seconds = sum(float(row["seconds"]) for row in evidence)
+        return total_tokens / total_seconds if total_seconds > 0 else None
+    return None  # mixed decode-only and wall-clock provenance
+
+
+def _normalize_zero(value: float) -> float:
+    """``0.0`` for any zero-valued float so a signed ``-0.0`` never ships."""
+    return 0.0 if value == 0 else value
 
 
 def _record_suite(suite_prefix: str, axis: str, think_mode: str) -> str:
@@ -903,11 +991,15 @@ def _record_suite(suite_prefix: str, axis: str, think_mode: str) -> str:
     return suite
 
 
-def _resolve_quant_label(group_quant: Any, explicit: str | None) -> str | None:
-    """Resolved ``quant_label`` or ``None`` to omit the field entirely."""
-    candidate = explicit if explicit is not None else (str(group_quant) if group_quant else "")
-    candidate = candidate.strip()
-    return candidate if candidate.lower() not in _QUANT_LABEL_OMIT else None
+def _explicit_row_quant(record: Mapping[str, Any]) -> str | None:
+    """Explicit ``quant`` metadata on one row (never ``backend``); stripped."""
+    value = record.get("quant")
+    if value is None:
+        value = _meta(record).get("quant")
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text if text.lower() not in _QUANT_LABEL_OMIT else None
 
 
 def build_calibration_records(
@@ -925,33 +1017,63 @@ def build_calibration_records(
     ``:think-on``/``:think-off`` suite suffix so both variants never overwrite
     each other in ``fizeau``'s ``ApplyCalibration`` deduplication by
     ``(suite, quant_label)``. ``quality`` is the unrounded area pass rate /
-    composite percentage divided by ``100.0`` (cleanly rounded to 6 decimals);
-    ``speed_tokens_per_sec`` appears only when measured from timing plus
-    output-token fields on the input rows. Deterministically sorted by
+    composite percentage divided by ``100.0`` (cleanly rounded to 6 decimals,
+    with ``-0.0`` normalized to ``0.0``); ``speed_tokens_per_sec`` appears only
+    when measured from timing plus output-token fields on the input rows using
+    ONE consistent provenance per record (decode-only vs wall-clock speeds are
+    never averaged together). Deterministically sorted by
     ``(model_id, suite, quant_label)``.
 
-    ``captured_at`` precedence: explicit RFC 3339 ``captured_at`` argument
-    (normalized to UTC ``Z``), else the latest valid timestamp among the
-    group's input rows normalized to UTC ``Z``, else current UTC time.
-    Raises ``ValueError`` for an empty ``suite_prefix`` or invalid explicit
-    ``captured_at``.
+    ``quant_label`` derives strictly from explicit ``quant`` metadata on the
+    input rows (missing/empty/``"unknown"``/``"default"`` placeholders omit it)
+    or an explicit non-empty ``--quant-label`` override — NEVER from the row's
+    ``backend``, and ``group_key`` grouping stays untouched. A group carrying
+    more than one distinct explicit ``quant`` value raises ``ValueError``.
+
+    Every emitted record must own a unique ``(model_id, suite, quant_label)``
+    slot: when distinct groups would collapse onto the same slot (differing
+    ``thinking_style``, differing backends/quants collapsed by a global
+    ``--quant-label``, or unknown think mode), ``ValueError`` is raised with
+    guidance to narrow via ``--thinking-mode`` / ``--quant`` instead of letting
+    ``easel/fizeau`` silently deduplicate colliding entries.
+
+    ``captured_at`` precedence: explicit strict Go RFC 3339 ``captured_at``
+    argument (normalized to UTC ``Z``), else the latest valid timestamp among
+    the group's input rows normalized to UTC ``Z``, else current UTC time.
+    Raises ``ValueError`` for a ``suite_prefix`` that is empty or contains
+    whitespace, ``:``, or ``#`` (which could spoof the ``:think-on`` /
+    ``:think-off`` suffixes), for an empty/whitespace-only ``quant_label``
+    override, for conflicting explicit quants inside one group, for slot
+    collisions, or for an invalid explicit ``captured_at``.
     """
-    prefix = suite_prefix.strip() if isinstance(suite_prefix, str) else ""
-    if not prefix:
-        raise ValueError("suite_prefix must be a non-empty string")
+    prefix = suite_prefix if isinstance(suite_prefix, str) else ""
+    if not prefix or any(char.isspace() for char in prefix) or ":" in prefix or "#" in prefix:
+        raise ValueError(
+            "suite_prefix must be a non-empty string without whitespace, ':', or '#' "
+            f"(':'/'#' would spoof the :think-on/:think-off suite suffixes), got {suite_prefix!r}"
+        )
+    explicit_quant: str | None = None
+    if quant_label is not None:
+        explicit_quant = quant_label.strip()
+        if not explicit_quant:
+            raise ValueError(
+                "quant_label override must be a non-empty string once stripped; omit it "
+                "to derive quant_label from explicit row 'quant' metadata"
+            )
     explicit_ts: str | None = None
     if captured_at is not None:
         moment = _parse_rfc3339_utc(captured_at)
         if moment is None:
             raise ValueError(
-                f"captured_at must be an RFC 3339 timestamp with an explicit "
-                f"timezone offset or Z, got {captured_at!r}"
+                f"captured_at must be a strict RFC 3339 (Go time.Time) timestamp "
+                f"YYYY-MM-DDTHH:MM:SS[.fraction] with Z or +/-HH:MM offset, got {captured_at!r}"
             )
         explicit_ts = _format_utc_z(moment)
     now_ts = _format_utc_z(datetime.now(timezone.utc))
     groups = aggregate_results(rows)
     latest_dt: dict[tuple[str, str, str, str], datetime] = {}
-    speeds: dict[tuple[tuple[str, str, str, str], str], list[float]] = {}
+    group_quants: dict[tuple[str, str, str, str], set[str]] = {}
+    evidences: dict[tuple[tuple[str, str, str, str], str], list[dict[str, Any]]] = {}
     for record in rows:
         key = group_key(record)
         if key is None:
@@ -959,20 +1081,34 @@ def build_calibration_records(
         moment = _parse_rfc3339_utc(record.get("timestamp"))
         if moment is not None and (key not in latest_dt or moment > latest_dt[key]):
             latest_dt[key] = moment
+        row_quant = _explicit_row_quant(record)
+        if row_quant is not None:
+            group_quants.setdefault(key, set()).add(row_quant)
         # Timing evidence tracks only rows that actually contribute grading.
         if _row_passed_total(record) is None:
             continue
         area = normalize_area(record.get("area"))
-        rate = _row_speed_tokens_per_sec(record)
-        if area is None or rate is None:
+        evidence = _row_speed_evidence(record)
+        if area is None or evidence is None:
             continue
-        speeds.setdefault((key, area), []).append(rate)
-        speeds.setdefault((key, "__composite__"), []).append(rate)
+        evidences.setdefault((key, area), []).append(evidence)
+        evidences.setdefault((key, "__composite__"), []).append(evidence)
     records: list[dict[str, Any]] = []
+    slot_groups: dict[tuple[str, str, str], list[tuple[str, str, str, str]]] = {}
     for key in sorted(groups):
-        model_id, group_quant, think_mode, _style = key
+        model_id, _group_quant, think_mode, _style = key
         areas = groups[key]
-        quant = _resolve_quant_label(group_quant, quant_label)
+        group_quant_values = group_quants.get(key) or set()
+        if len(group_quant_values) > 1:
+            raise ValueError(
+                f"calibration group {(model_id, *key[1:])} mixes distinct explicit "
+                f"quant values {sorted(group_quant_values)}; one group must carry a single "
+                f"quant label (narrow with --quant <quant_or_backend>)"
+            )
+        # Strictly explicit quant metadata or the CLI override — never backend.
+        quant = (
+            explicit_quant if explicit_quant is not None else next(iter(group_quant_values), None)
+        )
         captured = (
             explicit_ts
             if explicit_ts is not None
@@ -985,10 +1121,9 @@ def build_calibration_records(
                 continue  # n_graded must be int > 0; skip unusable buckets
             total_graded += total
             pct_exact = Fraction(passed * 100, total)
-            rates = speeds.get((key, area))
             record: dict[str, Any] = {
                 "model_id": model_id,
-                "quality": round(float(pct_exact) / 100.0, 6),
+                "quality": _normalize_zero(round(float(pct_exact) / 100.0, 6)),
                 "n_graded": total,
                 "suite": _record_suite(prefix, area, think_mode),
                 "captured_at": captured,
@@ -996,16 +1131,19 @@ def build_calibration_records(
             }
             if quant is not None:
                 record["quant_label"] = quant
-            if rates:
-                speed = round(sum(rates) / len(rates), 2)
+            speed = _single_provenance_speed(evidences.get((key, area), ()))
+            if speed is not None:
+                speed = _normalize_zero(round(speed, 2))
                 if speed > 0:
                     record["speed_tokens_per_sec"] = speed
+            slot = (model_id, record["suite"], quant or "")
+            slot_groups.setdefault(slot, []).append(key)
             records.append(record)
         if total_graded > 0:
             summary = summarize_group(areas)
             composite: dict[str, Any] = {
                 "model_id": model_id,
-                "quality": round(float(summary.quality_raw) / 100.0, 6),
+                "quality": _normalize_zero(round(float(summary.quality_raw) / 100.0, 6)),
                 "n_graded": total_graded,
                 "suite": _record_suite(prefix, "composite", think_mode),
                 "captured_at": captured,
@@ -1013,12 +1151,37 @@ def build_calibration_records(
             }
             if quant is not None:
                 composite["quant_label"] = quant
-            rates = speeds.get((key, "__composite__"))
-            if rates:
-                speed = round(sum(rates) / len(rates), 2)
+            speed = _single_provenance_speed(evidences.get((key, "__composite__"), ()))
+            if speed is not None:
+                speed = _normalize_zero(round(speed, 2))
                 if speed > 0:
                     composite["speed_tokens_per_sec"] = speed
+            slot = (model_id, composite["suite"], quant or "")
+            slot_groups.setdefault(slot, []).append(key)
             records.append(composite)
+    collisions = {slot: keys for slot, keys in slot_groups.items() if len(keys) > 1}
+    if collisions:
+        lines = [
+            "distinct calibration groups collapse onto duplicate "
+            "(model_id, suite, quant_label) slots, which easel/fizeau ApplyCalibration "
+            "would silently deduplicate per model by (suite, quant_label); refusing to "
+            "emit records that overwrite each other:"
+        ]
+        for slot in sorted(collisions):
+            claimed = ", ".join(
+                f"quant={key[1]!r} thinking_mode={key[2]!r} thinking_style={key[3]!r}"
+                for key in collisions[slot]
+            )
+            lines.append(
+                f"  slot (model_id={slot[0]!r}, suite={slot[1]!r}, "
+                f"quant_label={slot[2]!r}) claimed by groups: {claimed}"
+            )
+        lines.append(
+            "narrow the input with --thinking-mode <on|off> and/or --quant "
+            "<quant_or_backend> so exactly one group survives per model, or drop the "
+            "global --quant-label override that collapses distinct groups onto one label"
+        )
+        raise ValueError("\n".join(lines))
     return sorted(
         records,
         key=lambda rec: (rec["model_id"], rec["suite"], rec.get("quant_label") or ""),
@@ -1061,14 +1224,19 @@ def validate_calibration_records(records: Any) -> list[str]:
     ``method == "empirical_calibration"``, ``n_graded`` int > 0 (never bool),
     finite ``quality`` within ``[0.0, 1.0]`` (never bool), optional
     ``speed_tokens_per_sec`` finite ``>= 0`` (never bool), optional non-empty
-    ``quant_label``, RFC 3339 ``captured_at`` with explicit timezone, no
-    conflicting duplicate ``(model_id, suite, quant_label, captured_at)``
-    entries, and zero content-leak keys or sensitive substrings.
+    ``quant_label``, strict Go ``time.RFC3339`` ``captured_at`` (exact
+    ``YYYY-MM-DDTHH:MM:SS[.fraction]`` grammar with an explicit ``Z``/``±HH:MM``
+    zone — no stripping, padding, space separator, lowercase ``t``/``z``, or
+    missing seconds), **no** duplicate ``(model_id, suite, quant_label)`` slot
+    entries regardless of differing ``captured_at`` (``ApplyCalibration``
+    deduplicates per model by ``(suite, quant_label)``, so a colliding entry
+    would silently overwrite its twin), and zero content-leak keys or sensitive
+    substrings.
     """
     if not isinstance(records, list) or not records:
         return ["records must be a non-empty list of CalibrationRecord mappings"]
     errors: list[str] = []
-    seen: dict[tuple[str, str, str, str], int] = {}
+    seen_slot: dict[tuple[str, str, str], tuple[int, Mapping[str, Any]]] = {}
     for idx, record in enumerate(records):
         label = f"records[{idx}]"
         if not isinstance(record, Mapping):
@@ -1114,22 +1282,30 @@ def validate_calibration_records(records: Any) -> list[str]:
         captured = record.get("captured_at")
         if _parse_rfc3339_utc(captured) is None:
             errors.append(
-                f"{label}: captured_at must be an RFC 3339 timestamp with an "
-                f"explicit timezone offset or Z, got {captured!r}"
+                f"{label}: captured_at must be a strict RFC 3339 (Go time.Time) "
+                f"timestamp YYYY-MM-DDTHH:MM:SS[.fraction] with Z or +/-HH:MM offset "
+                f"(no stripping, padding, space separator, lowercase t/z, or missing "
+                f"seconds), got {captured!r}"
             )
-        dup_key = (
+        slot = (
             str(record.get("model_id")),
             str(record.get("suite")),
-            str(record.get("quant_label")),
-            str(record.get("captured_at")),
+            str(record.get("quant_label") or ""),
         )
-        if dup_key in seen:
-            errors.append(
-                f"{label}: conflicting duplicate (model_id, suite, quant_label, "
-                f"captured_at) entry shared with records[{seen[dup_key]}]"
-            )
+        if slot in seen_slot:
+            prev_idx, prev_record = seen_slot[slot]
+            if record == prev_record:
+                errors.append(f"{label}: exact duplicate record shared with records[{prev_idx}]")
+            else:
+                errors.append(
+                    f"{label}: colliding entry shares the same (model_id, suite, "
+                    f"quant_label) slot {slot} with records[{prev_idx}]; "
+                    f"easel/fizeau ApplyCalibration deduplicates per model by "
+                    f"(suite, quant_label), so differing captured_at or fields cannot "
+                    f"both ship"
+                )
         else:
-            seen[dup_key] = idx
+            seen_slot[slot] = (idx, record)
         errors.extend(_record_leak_errors(record))
     return errors
 
@@ -1217,15 +1393,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--suite-prefix",
         default="fizbench",
         metavar="PREFIX",
-        help="suite namespace prefix for CalibrationRecord suites (default: fizbench)",
+        help=(
+            "suite namespace prefix for CalibrationRecord suites (default: fizbench); "
+            "must be non-empty and free of whitespace, ':' and '#' so it cannot spoof "
+            "the :think-on/:think-off suffixes"
+        ),
     )
     parser.add_argument(
         "--quant-label",
         default=None,
         metavar="LABEL",
         help=(
-            "explicit quant_label override for every CalibrationRecord; otherwise the "
-            "group's measured quant is used when non-empty and not 'unknown'"
+            "explicit non-empty quant_label override for every CalibrationRecord; "
+            "otherwise quant_label derives strictly from explicit 'quant' metadata on "
+            "the input rows (never from 'backend') and is omitted when absent"
         ),
     )
     parser.add_argument(
@@ -1244,8 +1425,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--catalog-version is required with --output")
     if args.captured_at is not None and _parse_rfc3339_utc(args.captured_at) is None:
         print(
-            f"error: --captured-at must be an RFC 3339 timestamp with an explicit "
-            f"timezone offset or Z, got {args.captured_at!r}",
+            f"error: --captured-at must be a strict RFC 3339 (Go time.Time) timestamp "
+            f"YYYY-MM-DDTHH:MM:SS[.fraction] with Z or +/-HH:MM offset, got {args.captured_at!r}",
+            file=sys.stderr,
+        )
+        return 2
+    if args.quant_label is not None and not args.quant_label.strip():
+        print(
+            "error: --quant-label must be a non-empty string once stripped; omit the flag "
+            "to derive quant_label from explicit row 'quant' metadata",
             file=sys.stderr,
         )
         return 2
