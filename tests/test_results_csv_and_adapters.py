@@ -118,7 +118,9 @@ def test_explicit_zero_vs_empty_unknown():
 
 
 def test_rfc4180_quoting_and_crlf():
-    text = records_to_csv([ResultRow(outcome="rejected", model='weird,"model",host', host="baldr")])
+    text = records_to_csv(
+        [ResultRow(outcome="rejected", model='weird,"model",host', host="host-a")]
+    )
     assert "\r\n" in text
     line = text.splitlines()[1]
     assert '"weird,""model"",host"' in line
@@ -165,7 +167,7 @@ def test_subprocess_adapter_end_to_end_to_csv(tmp_path):
     row = run_adapter_row(
         adapter,
         AgentRequest(model="qwen4-35b-a3b"),
-        host="hel",
+        host="host-b",
         dispatch_id="d1",
         date="2026-12-14",
     )
@@ -179,7 +181,7 @@ def test_subprocess_adapter_end_to_end_to_csv(tmp_path):
     text = out.read_text(encoding="utf-8")
     assert (
         text.splitlines()[1]
-        == "d1,2026-12-14,accepted,yes,0,none,4.25,120,250,45,qwen4-35b-a3b,hel,work,0.12"
+        == "d1,2026-12-14,accepted,yes,0,none,4.25,120,250,45,qwen4-35b-a3b,host-b,work,0.12"
     )
 
 
