@@ -337,8 +337,14 @@ def coverage_power_cap(present_axes: Sequence[str] | Mapping[str, Any]) -> int:
     while Power 8–10 strictly require ``agent_loop``. With ``agent_loop``, runs of
     <= 3 axes cap at 8; >= 4 axes cap at 10 when both ``coding`` and ``tool_use``
     are verified, otherwise 9.
+
+    Only canonical :data:`CORE_AXES` count toward coverage; unknown or custom
+    benchmark areas present in the input are ignored so they can never inflate
+    the coverage count or lift a run into a higher cap.
     """
-    axes = set(present_axes)  # Mapping input iterates its keys
+    # Mapping input iterates its keys; intersect with CORE_AXES so unknown/custom
+    # benchmark areas never inflate coverage counts.
+    axes = set(present_axes) & set(CORE_AXES)
     n = len(axes)
     if n <= 1:
         return 5
@@ -391,7 +397,7 @@ def compute_power(
     weak_cap = WEAK_CORE_POWER_CAP if weak else 10
     reasons: list[str] = []
     if cov_cap < raw_power:
-        reasons.append(_coverage_cap_reason(set(benchmarks), cov_cap))
+        reasons.append(_coverage_cap_reason(set(benchmarks) & set(CORE_AXES), cov_cap))
     if weak:
         detail = ", ".join(f"{area} {pct}% < {WEAK_CORE_AXIS_THRESHOLD:.0f}%" for area, pct in weak)
         reasons.append(CAP_REASON_WEAK_CORE.format(detail=detail, cap=WEAK_CORE_POWER_CAP))

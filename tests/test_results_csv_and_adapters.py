@@ -12,8 +12,10 @@ from fizbench.adapters import (
     AdapterError,
     AgentRequest,
     SubprocessJsonlAdapter,
+    TaskResult,
     parse_jsonl_lines,
     run_adapter_row,
+    task_result_to_row,
 )
 from fizbench.results_csv import (
     CSV_FIELDS,
@@ -251,7 +253,33 @@ def test_infra_failure_reason_promotes_to_failed(reason):
     adapter = SubprocessJsonlAdapter(build_command=lambda req: _runner_script(runner))
     row = run_adapter_row(adapter, AgentRequest(model="m"), host="mac")
     assert row.outcome == "failed" and row.failure_reason == reason
-    assert row.accepted_at_first_review == "no"
+    # result-schema convention: an infra failure never reached review -> "na"
+    assert row.accepted_at_first_review == "na"
+
+
+@pytest.mark.parametrize(
+    ("passed", "failure_reason", "review_rounds", "expected_outcome", "expected_first"),
+    [
+        (True, None, 0, "accepted", "yes"),
+        (True, None, 2, "accepted", "no"),
+        (False, "test_or_ci_failure", 1, "rejected", "no"),
+        (False, "context_out", 0, "failed", "na"),
+        (False, "stopped_without_edit", 3, "failed", "na"),
+    ],
+)
+def test_task_result_to_row_accepted_at_first_review(
+    passed, failure_reason, review_rounds, expected_outcome, expected_first
+):
+    """outcome -> accepted_at_first_review mapping matches the CLI/schema convention:
+    accepted (rounds==0) -> yes, rejected -> no, failed -> na."""
+    result = TaskResult(
+        passed=passed,
+        failure_reason=failure_reason,
+        review_rounds=review_rounds,
+    )
+    row = task_result_to_row(result, model="m", host="h")
+    assert row.outcome == expected_outcome
+    assert row.accepted_at_first_review == expected_first
 
 
 def test_nonzero_exit_fails_closed():

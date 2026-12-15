@@ -14,6 +14,7 @@ import pytest
 from fizbench.calibrate import (
     _MODEL_FIELDS,
     _PROVENANCE_FIELDS,
+    CAP_REASON_AGENT_LOOP_LE3,
     CAP_REASON_AGENT_LOOP_MISSING_CORE,
     CAP_REASON_ENDPOINT_ONLY,
     CAP_REASON_SINGLE_AXIS,
@@ -27,6 +28,7 @@ from fizbench.calibrate import (
     aggregate_results,
     build_manifest,
     build_patch,
+    compute_power,
     compute_quality,
     coverage_power_cap,
     format_patch_json,
@@ -127,6 +129,36 @@ def test_coverage_power_cap_table(axes, cap):
     assert coverage_power_cap(axes) == cap
     # Mapping form (axis -> score) behaves identically.
     assert coverage_power_cap({a: 90.0 for a in axes}) == cap
+
+
+def test_coverage_power_cap_ignores_non_core_axes():
+    # Regression (item 152 review P1): unknown/custom benchmark areas must not
+    # inflate the coverage count or lift a run into a higher cap.
+    # One core axis + two custom areas stays single-axis capped at 5.
+    assert coverage_power_cap({"coding": 95.0, "custom_a": 95.0, "custom_b": 95.0}) == 5
+    assert coverage_power_cap(["coding", "custom_a", "custom_b"]) == 5
+    # Zero core axes stays capped at 5.
+    assert coverage_power_cap({"custom_only": 95.0}) == 5
+    assert coverage_power_cap(["custom_only"]) == 5
+    # Three core axes with agent_loop stay capped at 8 even with a custom area.
+    mixed = {"agent_loop": 95.0, "coding": 95.0, "tool_use": 95.0, "custom_x": 95.0}
+    assert coverage_power_cap(mixed) == 8
+    assert coverage_power_cap(list(mixed)) == 8
+    # ...and it flows through compute_power: raw 10 is held to the coverage cap,
+    # with the reason text describing the true core-axis count (<=3 axes).
+    power, _raw, cap, reasons = compute_power(95.0, mixed)
+    assert cap == 8 and power == 8
+    assert CAP_REASON_AGENT_LOOP_LE3.format(cap=8) in reasons
+
+
+def test_compute_power_custom_areas_do_not_lift_cap():
+    # A strong single-core-area run plus junk areas keeps the single-axis cap 5
+    # and names it in the reason string.
+    benchmarks = {"coding": 95.0, "custom_a": 95.0, "custom_b": 95.0}
+    power, raw_power, cap, reasons = compute_power(95.0, benchmarks)
+    assert raw_power == 10
+    assert cap == 5 and power == 5
+    assert CAP_REASON_SINGLE_AXIS.format(cap=5) in reasons
 
 
 # ── local_free override provenance ──────────────────────────────────────────

@@ -205,8 +205,16 @@ def task_result_to_row(
         if failure_reason in INFRA_FAILURE_REASONS:
             outcome = "failed"
     rounds = result.review_rounds if isinstance(result.review_rounds, int) else 0
-    if job_kind == "review" or outcome != "accepted":
-        accepted_first = "no" if outcome in ("rejected", "failed") else "na"
+    # result-schema convention (same as the CLI phase 2 export): an infra
+    # failure never reached review at all -> "na"; a row that completed the
+    # round-trip but graded wrong was rejected at review -> "no"; an accepted
+    # work job with zero review rounds was accepted at first review -> "yes".
+    if outcome == "failed":
+        accepted_first = "na"
+    elif outcome == "rejected":
+        accepted_first = "no"
+    elif job_kind == "review":
+        accepted_first = "na"
     else:
         accepted_first = "yes" if rounds == 0 else "no"
     return ResultRow(
