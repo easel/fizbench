@@ -4,13 +4,16 @@ manifest v5 catalog patch export (FEAT-008 Phase 3, CONTRACT-003 §3).
 Aggregates scored results across areas (``code-exec``/``code``, ``longctx``,
 ``forge``, ``agent_loop``/adapter rows, ``reasoning``, ``math``, …) per
 ``(model, quant_or_backend, think_mode, thinking_style)`` group into a
-transparent weighted composite Quality score (``0.0–100.0``) with a per-area
-``benchmarks`` map, then maps it deterministically to an integer Power
-(``1–10``) with **no** static ``local_free <= 6`` cap — empirical evidence may
-lift a local model past the legacy ceiling (documented via ``override_reason``).
-Rows whose status is ``skipped_ctx_limit`` are excluded from every denominator.
-Pooled rows must share one ``grader_version`` (ADR-003 / CONTRACT-003); partial
-axis coverage is recorded explicitly rather than silently inflating Quality.
+transparent difficulty-weighted composite Quality score (``0.0–100.0``) with a
+per-area ``benchmarks`` map, then maps it deterministically to an integer Power
+(``1–10``) through a tiered non-linear ladder constrained by axis-coverage and
+weak-core-axis ceilings (Phase 4A polish P4A-2), with **no** static
+``local_free <= 6`` cap — empirical evidence may lift a local model past the
+legacy ceiling via ``agent_loop`` repo-execution verification (documented via
+``override_reason``). Rows whose status is ``skipped_ctx_limit`` are excluded
+from every denominator. Rows pooled within one ``(group, area)`` bucket must
+share one ``grader_version`` (ADR-003 / CONTRACT-003); partial axis coverage is
+recorded explicitly rather than silently inflating Quality.
 
 Accepts either a CONTRACT-003 §2 envelope JSON (``{"schema_version": ...,
 "records": [...]}``) or raw JSONL result rows. Emits ``fizeau``
@@ -37,6 +40,8 @@ __all__ = [
     "CORE_AXES",
     "CalibrationSummary",
     "OVERRIDE_REASON_LOCAL_FREE",
+    "compute_power",
+    "coverage_power_cap",
     "load_rows",
     "normalize_area",
     "group_key",
@@ -44,6 +49,7 @@ __all__ = [
     "compute_quality",
     "summarize_group",
     "quality_to_power",
+    "quality_to_raw_power",
     "build_patch",
     "build_manifest",
     "validate_calibration_patch",
@@ -54,14 +60,17 @@ __all__ = [
 
 METHOD = "fizbench-calibrate/v1"
 
-#: Transparent composite weights per canonical area (default 1.0).
+#: Transparent difficulty-weighted composite weights per canonical area
+#: (Phase 4A polish P4A-2; unknown/extra areas fall back to 1.0). ``agent_loop``
+#: repo-execution evidence is the strongest signal, code/tool execution next,
+#: then reasoning; pure recall/needle axes count least.
 AREA_WEIGHTS: dict[str, float] = {
-    "reasoning": 1.0,
-    "coding": 1.2,
-    "long_context": 0.9,
-    "tool_use": 1.0,
-    "agent_loop": 1.2,
-    "math": 0.9,
+    "agent_loop": 3.0,
+    "coding": 1.5,
+    "tool_use": 1.5,
+    "reasoning": 1.25,
+    "long_context": 0.75,
+    "math": 0.75,
 }
 
 #: The core benchmark axes whose coverage defines a *complete* calibration run.
@@ -91,6 +100,26 @@ OVERRIDE_REASON_LOCAL_FREE = (
 )
 
 PARTIAL_COVERAGE_NOTE = "partial axis coverage {present}/{total} core benchmark axes"
+
+#: Weak core-axis guard (P4A-2): any present axis among these scoring below the
+#: threshold caps final Power at 6, so high needle/recall scores cannot mask
+#: broken code execution or tool use.
+WEAK_CORE_AXIS_THRESHOLD = 60.0
+WEAK_CORE_AXES: tuple[str, ...] = ("agent_loop", "coding", "tool_use")
+WEAK_CORE_POWER_CAP = 6
+
+# Concise cap-reason templates surfaced (when active) via
+# ``power_provenance.override_reason``; joined with "; ".
+CAP_REASON_SINGLE_AXIS = "single-axis coverage caps power at {cap}"
+CAP_REASON_TWO_AXIS_NO_AGENT = "two-axis coverage without agent_loop caps power at {cap}"
+CAP_REASON_ENDPOINT_ONLY = (
+    "endpoint-only coverage without agent_loop repo-execution verification caps power at {cap}"
+)
+CAP_REASON_AGENT_LOOP_LE3 = "agent_loop coverage limited to <=3 axes caps power at {cap}"
+CAP_REASON_AGENT_LOOP_MISSING_CORE = (
+    "agent_loop coverage without coding+tool_use caps power at {cap}"
+)
+CAP_REASON_WEAK_CORE = "weak core axis guard ({detail}) caps power at {cap}"
 
 #: Keys rejected anywhere inside a calibration patch beyond ``_CONTENT_KEYS``.
 #: ``"reasoning"`` stays legal strictly as a benchmark-axis key under
@@ -231,6 +260,11 @@ def aggregate_results(
         grader_version = record.get("grader_version")
         if grader_version is None:
             grader_version = meta.get("grader_version")
+        # Grader-version clashes are enforced within each ``(group, area)`` only:
+        # distinct areas naturally ship distinct grader versions (e.g. a
+        # ``code-exec`` v3 grader alongside a ``longctx`` v1 grader), so two
+        # different versions clash solely when they appear inside the same model
+        # variant × area bucket.
         versions = grader_versions.setdefault(key, {}).setdefault(area, set())
         if grader_version is not None:
             if versions and grader_version not in versions:
@@ -260,20 +294,130 @@ def compute_quality(areas: Mapping[str, Sequence[int]]) -> tuple[float, dict[str
     return round(quality, 1), benchmarks
 
 
-def quality_to_power(quality: float) -> int:
-    """Deterministic Quality ``0–100`` → Power ``1–10`` mapping, no local_free cap."""
+#: Tiered non-linear Quality → raw Power ladder (P4A-2), highest tier first;
+#: replaces the legacy linear ``floor(q / 10) + 1`` mapping. Top tiers are
+#: progressively harder to reach: Power 10 requires >= 94% composite quality.
+_POWER_LADDER: tuple[tuple[float, int], ...] = (
+    (94.0, 10),
+    (88.0, 9),
+    (82.0, 8),
+    (75.0, 7),
+    (65.0, 6),
+    (55.0, 5),
+    (45.0, 4),
+    (35.0, 3),
+    (25.0, 2),
+)
+
+
+def quality_to_raw_power(quality: float) -> int:
+    """Deterministic tiered Quality ``0–100`` → raw Power ``1–10`` mapping.
+
+    Non-linear Phase 4A ladder (no local_free cap applied here; see
+    :func:`coverage_power_cap` and :func:`compute_power` for the ceilings that
+    gate the final Power).
+    """
     q = max(0.0, min(100.0, float(quality)))
-    return max(1, min(10, int(q // 10) + 1))
+    for threshold, power in _POWER_LADDER:
+        if q >= threshold:
+            return power
+    return 1
+
+
+# Backwards-compatible alias; the canonical name is ``quality_to_raw_power``.
+quality_to_power = quality_to_raw_power
+
+
+def coverage_power_cap(present_axes: Sequence[str] | Mapping[str, Any]) -> int:
+    """Axis-coverage ceiling on Power for the axes present in one run.
+
+    Single-axis runs never exceed Power 5. Without ``agent_loop`` repo-execution
+    verification, two axes cap at 6 and endpoint-only multi-axis runs (>= 3 axes)
+    cap at 7 — lifting strong endpoint models above the legacy ``local_free <= 6``
+    while Power 8–10 strictly require ``agent_loop``. With ``agent_loop``, runs of
+    <= 3 axes cap at 8; >= 4 axes cap at 10 when both ``coding`` and ``tool_use``
+    are verified, otherwise 9.
+    """
+    axes = set(present_axes)  # Mapping input iterates its keys
+    n = len(axes)
+    if n <= 1:
+        return 5
+    if "agent_loop" in axes:
+        if n <= 3:
+            return 8
+        return 10 if {"coding", "tool_use"} <= axes else 9
+    return 6 if n == 2 else 7
+
+
+def _weak_core_axis_failures(
+    benchmarks: Mapping[str, float],
+) -> list[tuple[str, float]]:
+    """Present weak core axes (``coding``/``tool_use``/``agent_loop``) below 60%."""
+    return sorted(
+        (area, float(pct))
+        for area, pct in benchmarks.items()
+        if area in WEAK_CORE_AXES and float(pct) < WEAK_CORE_AXIS_THRESHOLD
+    )
+
+
+def _coverage_cap_reason(axes: set[str], cap: int) -> str:
+    n = len(axes)
+    if n <= 1:
+        return CAP_REASON_SINGLE_AXIS.format(cap=cap)
+    if "agent_loop" in axes:
+        if n <= 3:
+            return CAP_REASON_AGENT_LOOP_LE3.format(cap=cap)
+        return CAP_REASON_AGENT_LOOP_MISSING_CORE.format(cap=cap)
+    if n == 2:
+        return CAP_REASON_TWO_AXIS_NO_AGENT.format(cap=cap)
+    return CAP_REASON_ENDPOINT_ONLY.format(cap=cap)
+
+
+def compute_power(
+    quality: float, benchmarks: Mapping[str, float]
+) -> tuple[int, int, int, tuple[str, ...]]:
+    """Return ``(power, raw_power, power_cap, cap_reasons)`` for one calibration.
+
+    ``power = min(raw_power, power_cap)`` where ``power_cap`` folds in the
+    axis-coverage ceiling (:func:`coverage_power_cap`) and the weak core-axis
+    guard (any present ``coding``/``tool_use``/``agent_loop`` axis below
+    :data:`WEAK_CORE_AXIS_THRESHOLD` pins Power at <= 6). The coverage reason is
+    listed only when it actually binds (cap below the raw tier); the weak-axis
+    reason is listed whenever the guard trips.
+    """
+    raw_power = quality_to_raw_power(quality)
+    cov_cap = coverage_power_cap(benchmarks)
+    weak = _weak_core_axis_failures(benchmarks)
+    weak_cap = WEAK_CORE_POWER_CAP if weak else 10
+    reasons: list[str] = []
+    if cov_cap < raw_power:
+        reasons.append(_coverage_cap_reason(set(benchmarks), cov_cap))
+    if weak:
+        detail = ", ".join(f"{area} {pct}% < {WEAK_CORE_AXIS_THRESHOLD:.0f}%" for area, pct in weak)
+        reasons.append(CAP_REASON_WEAK_CORE.format(detail=detail, cap=WEAK_CORE_POWER_CAP))
+    cap = min(cov_cap, weak_cap)
+    return min(raw_power, cap), raw_power, cap, tuple(reasons)
 
 
 @dataclass(frozen=True)
 class CalibrationSummary:
-    """Per-group calibration result including partial-axis-coverage context."""
+    """Per-group calibration result including partial-axis-coverage context.
+
+    ``raw_power`` / ``power_cap`` / ``cap_reasons`` are Python-side diagnostics
+    (Phase 4A polish P4A-2) and are deliberately **not** part of the manifest v5
+    patch schema emitted by :func:`build_patch`.
+    """
 
     quality: float
     benchmarks: dict[str, float] = field(default_factory=dict)
     axes_present: int = 0
     axes_total: int = len(CORE_AXES)
+    #: Uncapped tiered ladder result before coverage/weak-axis ceilings.
+    raw_power: int = 1
+    #: Effective ceiling folded onto ``raw_power`` (10 when uncapped).
+    power_cap: int = 10
+    #: Active cap reasons; never emitted into manifest v5 patches.
+    cap_reasons: tuple[str, ...] = ()
 
     @property
     def axis_coverage(self) -> float:
@@ -294,8 +438,15 @@ def summarize_group(areas: Mapping[str, Sequence[int]]) -> CalibrationSummary:
     """Quality/benchmarks plus explicit ``axis_coverage`` for one calibration group."""
     quality, benchmarks = compute_quality(areas)
     present = sum(1 for area in benchmarks if area in AREA_WEIGHTS)
+    _power, raw_power, power_cap, cap_reasons = compute_power(quality, benchmarks)
     return CalibrationSummary(
-        quality=quality, benchmarks=benchmarks, axes_present=present, axes_total=len(CORE_AXES)
+        quality=quality,
+        benchmarks=benchmarks,
+        axes_present=present,
+        axes_total=len(CORE_AXES),
+        raw_power=raw_power,
+        power_cap=power_cap,
+        cap_reasons=cap_reasons,
     )
 
 
@@ -321,16 +472,22 @@ def build_patch(
 ) -> dict[str, Any]:
     """Build one manifest v5 per-model patch entry (calibration data only).
 
-    ``axes_present`` (number of core benchmark axes covered by this run) records
-    explicit partial-coverage context in ``override_reason`` when fewer than all
+    Final Power applies the tiered ladder ceiling chain
+    (``min(raw_power, power_cap)`` via :func:`compute_power`); active cap reasons
+    surface concisely inside ``power_provenance.override_reason`` alongside the
+    ``local_free`` cap-lift explanation and the partial-coverage note. Only the
+    seven strict provenance fields and six strict model fields are emitted — the
+    dataclass-level ``raw_power``/``power_cap``/``cap_reasons`` diagnostics never
+    enter the patch. ``axes_present`` (number of core benchmark axes covered by
+    this run) records explicit partial-coverage context when fewer than all
     :data:`CORE_AXES` are present; the v5 field allowlist itself stays strict.
     """
     if cost_input_per_m is None and deployment_class == "local_free":
         cost_input_per_m = 0.0
     if cost_output_per_m is None and deployment_class == "local_free":
         cost_output_per_m = 0.0
-    power = quality_to_power(quality)
-    reason_parts: list[str] = []
+    power, _raw_power, _power_cap, cap_reasons = compute_power(quality, benchmarks)
+    reason_parts: list[str] = list(cap_reasons)
     if deployment_class == "local_free" and power >= 7:
         reason_parts.append(OVERRIDE_REASON_LOCAL_FREE)
     if axes_present is not None and axes_present < len(CORE_AXES):

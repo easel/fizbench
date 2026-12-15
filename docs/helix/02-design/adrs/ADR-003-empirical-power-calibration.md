@@ -45,6 +45,44 @@ wrappers:
    thinking_style, think_mode, harness, grader_versions, schema_version)` so
    `routingquality` / `modelcatalog` never merges incompatible configurations.
 
+### Calibration scoring (Phase 4A polish P4A-2)
+
+Composite Quality is difficulty-weighted across canonical areas — evidence that
+requires real repo execution counts for more than recall-style probes:
+
+| Area | Weight |
+| --- | --- |
+| `agent_loop` | 3.0 |
+| `coding` | 1.5 |
+| `tool_use` | 1.5 |
+| `reasoning` | 1.25 |
+| `long_context` | 0.75 |
+| `math` | 0.75 |
+
+(Unknown/extra areas fall back to weight 1.0.) Raw Power uses a tiered
+non-linear ladder instead of the legacy linear `floor(q/10)+1` mapping:
+`>=94 → 10`, `>=88 → 9`, `>=82 → 8`, `>=75 → 7`, `>=65 → 6`, `>=55 → 5`,
+`>=45 → 4`, `>=35 → 3`, `>=25 → 2`, else `1`.
+
+Final Power is `min(raw_power, coverage_cap, weak_axis_cap)`:
+
+- **Axis-coverage ceilings.** Single-axis runs cap at Power 5. Without
+  `agent_loop` repo-execution verification, two axes cap at 6 and
+  endpoint-only multi-axis runs (≥ 3 axes) cap at 7 — strong endpoint models
+  lift above the legacy `local_free <= 6` ceiling, while Power 8–10 strictly
+  require `agent_loop`. With `agent_loop` present, runs of ≤ 3 axes cap at 8;
+  ≥ 4 axes cap at 10 only when both `coding` and `tool_use` are verified,
+  otherwise 9.
+- **Weak core-axis guard.** Any present `coding`, `tool_use`, or `agent_loop`
+  axis scoring below 60% pins Power at ≤ 6, so high needle/recall scores cannot
+  mask broken code execution or tool use.
+
+Active ceilings surface concisely in `power_provenance.override_reason`
+(alongside the `local_free` cap-lift explanation and the partial-coverage note).
+The diagnostics (`raw_power`, `power_cap`, `cap_reasons`) stay Python-side on
+`CalibrationSummary` only; the manifest v5 field allowlists are unchanged, so
+zero extra keys ever enter emitted JSON/YAML patches.
+
 ## Why We Chose This
 
 ### Over routing calibration through `fizeau` agent wrappers

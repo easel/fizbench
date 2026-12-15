@@ -12,6 +12,13 @@ import sys
 import pytest
 
 from fizbench.calibrate import (
+    _MODEL_FIELDS,
+    _PROVENANCE_FIELDS,
+    CAP_REASON_AGENT_LOOP_MISSING_CORE,
+    CAP_REASON_ENDPOINT_ONLY,
+    CAP_REASON_SINGLE_AXIS,
+    CAP_REASON_TWO_AXIS_NO_AGENT,
+    CAP_REASON_WEAK_CORE,
     CORE_AXES,
     METHOD,
     OVERRIDE_REASON_LOCAL_FREE,
@@ -21,11 +28,13 @@ from fizbench.calibrate import (
     build_manifest,
     build_patch,
     compute_quality,
+    coverage_power_cap,
     format_patch_json,
     format_patch_yaml,
     group_key,
     load_rows,
     quality_to_power,
+    quality_to_raw_power,
     summarize_group,
     validate_calibration_patch,
 )
@@ -60,15 +69,64 @@ def test_aggregate_excludes_skipped_ctx_limit_rows():
 def test_compute_quality_weighted_composite():
     quality, benchmarks = compute_quality({"reasoning": [3, 4], "coding": [2, 2]})
     assert benchmarks == {"coding": 100.0, "reasoning": 75.0}
-    expected = round((75.0 * 1.0 + 100.0 * 1.2) / (1.0 + 1.2), 1)
+    # P4A-2 difficulty weights: reasoning 1.25, coding 1.5.
+    expected = round((75.0 * 1.25 + 100.0 * 1.5) / (1.25 + 1.5), 1)
     assert quality == expected
 
 
-def test_quality_to_power_no_local_free_cap():
-    assert quality_to_power(100.0) == 10
-    assert quality_to_power(70.0) == 8
-    assert quality_to_power(65.0) == 7  # would be capped at 6 under legacy static rules
-    assert quality_to_power(0.0) == 1
+@pytest.mark.parametrize(
+    "quality,power",
+    [
+        (100.0, 10),
+        (94.0, 10),
+        (93.9, 9),
+        (88.0, 9),
+        (87.9, 8),
+        (82.0, 8),
+        (81.9, 7),
+        (75.0, 7),
+        (74.9, 6),
+        (65.0, 6),
+        (64.9, 5),
+        (55.0, 5),
+        (54.9, 4),
+        (45.0, 4),
+        (44.9, 3),
+        (35.0, 3),
+        (34.9, 2),
+        (25.0, 2),
+        (24.9, 1),
+        (0.0, 1),
+    ],
+)
+def test_quality_to_raw_power_tiered_ladder(quality, power):
+    # Tiered non-linear ladder replaces the legacy linear floor(q/10)+1 mapping.
+    assert quality_to_raw_power(quality) == power
+
+
+def test_quality_to_power_alias_matches_raw_ladder():
+    assert quality_to_power(90.0) == quality_to_raw_power(90.0) == 9
+
+
+@pytest.mark.parametrize(
+    "axes,cap",
+    [
+        (("reasoning",), 5),  # single axis never exceeds Power 5
+        (("agent_loop",), 5),  # ...even when the lone axis is agent_loop
+        (("coding", "long_context"), 6),
+        (("coding", "agent_loop"), 8),  # agent_loop within <= 3 axes
+        (("coding", "reasoning", "tool_use"), 7),  # endpoint-only multi-axis lift
+        (("agent_loop", "coding", "tool_use", "reasoning"), 10),
+        (("coding", "reasoning", "tool_use", "long_context", "agent_loop"), 10),
+        (("agent_loop", "coding", "reasoning", "long_context"), 9),  # tool_use missing
+        (("agent_loop", "coding", "tool_use", "math"), 10),  # extra area changes nothing
+        (("reasoning", "long_context", "math"), 7),
+    ],
+)
+def test_coverage_power_cap_table(axes, cap):
+    assert coverage_power_cap(axes) == cap
+    # Mapping form (axis -> score) behaves identically.
+    assert coverage_power_cap({a: 90.0 for a in axes}) == cap
 
 
 # ── local_free override provenance ──────────────────────────────────────────
@@ -248,9 +306,14 @@ def test_cli_end_to_end_from_phase2b_envelope(tmp_path):
     assert patch["model"] == "free-x"
     assert 1 <= patch["power"] <= 10
     assert patch["power_provenance"]["benchmarks"] == {"coding": 80.0, "reasoning": 90.0}
-    # Partial coverage (2 of 6 core axes) is recorded explicitly, v5-valid.
-    assert patch["power_provenance"]["override_reason"] == PARTIAL_COVERAGE_NOTE.format(
-        present=2, total=len(CORE_AXES)
+    # Two-axis coverage without agent_loop caps at Power 6; partial coverage
+    # (2 of 6 core axes) is still recorded explicitly, v5-valid.
+    assert patch["power"] == 6
+    assert patch["power_provenance"]["override_reason"] == "; ".join(
+        [
+            CAP_REASON_TWO_AXIS_NO_AGENT.format(cap=6),
+            PARTIAL_COVERAGE_NOTE.format(present=2, total=len(CORE_AXES)),
+        ]
     )
     assert patch["benchmark_as_of"] == "2026-12-14"
 
@@ -473,7 +536,14 @@ def test_partial_coverage_recorded_in_override_reason_still_v5_valid():
         axes_present=2,
     )
     prov = patch["power_provenance"]
-    assert prov["override_reason"] == PARTIAL_COVERAGE_NOTE.format(present=2, total=len(CORE_AXES))
+    # Raw tier says 8, but two-axis coverage without agent_loop caps at 6.
+    assert patch["power"] == 6
+    assert prov["override_reason"] == "; ".join(
+        [
+            CAP_REASON_TWO_AXIS_NO_AGENT.format(cap=6),
+            PARTIAL_COVERAGE_NOTE.format(present=2, total=len(CORE_AXES)),
+        ]
+    )
     validate_calibration_patch(build_manifest([patch], catalog_version="2026-12-14"))
 
 
@@ -502,8 +572,8 @@ def test_partial_coverage_joins_local_free_cap_lift_reason():
 def test_full_coverage_adds_no_partial_note():
     patch = build_patch(
         "hosted-y",
-        quality=50.0,
-        benchmarks={a: 50.0 for a in CORE_AXES},
+        quality=80.0,
+        benchmarks={a: 80.0 for a in CORE_AXES},
         catalog_version="2026-12-14",
         axes_present=len(CORE_AXES),
     )
@@ -585,3 +655,203 @@ def test_validate_accepts_reasoning_benchmark_axis_key():
     benchmarks = manifest["patches"][0]["power_provenance"]["benchmarks"]
     assert "reasoning" in benchmarks  # the strong local_free patch scores reasoning
     validate_calibration_patch(manifest)
+
+
+# ── P4A-2: Phase 4A empirical regressions, guards, frontier unlock ─────────
+
+
+def _scored_row(area: str, passed: int, total: int, model: str = "m") -> dict[str, object]:
+    return {"area": area, "model": model, "score": {"passed": passed, "total": total}}
+
+
+def _single_group_summary(rows: list[dict[str, object]]):
+    areas = aggregate_results(rows)[("m", "default", "unknown", "default")]
+    return summarize_group(areas)
+
+
+def test_phase4a_single_axis_reasoning_80_caps_at_power_5():
+    summary = _single_group_summary([_scored_row("ds4-eval", 4, 5)])
+    assert summary.benchmarks == {"reasoning": 80.0}
+    assert summary.raw_power == 7
+    assert summary.power_cap == 5
+    assert summary.cap_reasons == (CAP_REASON_SINGLE_AXIS.format(cap=5),)
+    patch = build_patch(
+        "m",
+        quality=summary.quality,
+        benchmarks=summary.benchmarks,
+        catalog_version="2026-12-14",
+        axes_present=summary.axes_present,
+    )
+    # Legacy linear mapping said 9; a single axis never exceeds Power 5.
+    assert patch["power"] == 5
+
+
+def test_phase4a_two_axis_coding_longctx_caps_at_power_6():
+    summary = _single_group_summary([_scored_row("code-exec", 5, 6), _scored_row("longctx", 4, 4)])
+    assert summary.benchmarks == {"coding": 83.3, "long_context": 100.0}
+    assert summary.raw_power == 9
+    assert summary.power_cap == 6
+    patch = build_patch(
+        "m",
+        quality=summary.quality,
+        benchmarks=summary.benchmarks,
+        catalog_version="2026-12-14",
+        axes_present=summary.axes_present,
+    )
+    # Legacy linear mapping said 10; two axes without agent_loop cap at 6.
+    assert patch["power"] == 6
+
+
+def test_phase4a_endpoint_only_four_axes_lift_local_free_to_power_7():
+    summary = _single_group_summary(
+        [
+            _scored_row("code-exec", 19, 20),  # coding 95.0
+            _scored_row("ds4-eval", 19, 20),  # reasoning 95.0
+            _scored_row("forge", 19, 20),  # tool_use 95.0
+            _scored_row("longctx", 8, 8),  # long_context 100.0
+        ]
+    )
+    assert summary.axes_present == 4
+    assert summary.raw_power == 10
+    assert summary.power_cap == 7
+    patch = build_patch(
+        "m",
+        quality=summary.quality,
+        benchmarks=summary.benchmarks,
+        catalog_version="2026-12-14",
+        deployment_class="local_free",
+        axes_present=summary.axes_present,
+    )
+    # Endpoint-only evidence lifts above legacy local_free <= 6 but never to 8-10.
+    assert patch["power"] == 7
+    reason = patch["power_provenance"]["override_reason"]
+    assert CAP_REASON_ENDPOINT_ONLY.format(cap=7) in reason
+    assert OVERRIDE_REASON_LOCAL_FREE in reason
+    assert PARTIAL_COVERAGE_NOTE.format(present=4, total=len(CORE_AXES)) in reason
+    validate_calibration_patch(build_manifest([patch], catalog_version="2026-12-14"))
+
+
+def test_weak_core_axis_guard_blocks_high_recall_masking_broken_coding():
+    summary = _single_group_summary(
+        [
+            _scored_row("code-exec", 3, 8),  # coding 37.5% -> weak core axis
+            _scored_row("longctx", 4, 4),  # long_context 100%
+            _scored_row("ds4-eval", 9, 10),  # reasoning 90%
+            _scored_row("forge", 17, 20),  # tool_use 85%
+        ]
+    )
+    assert summary.benchmarks == {
+        "coding": 37.5,
+        "long_context": 100.0,
+        "reasoning": 90.0,
+        "tool_use": 85.0,
+    }
+    assert summary.raw_power == 6
+    assert summary.power_cap == 6  # weak-axis guard binds under coverage cap 7
+    expected_weak_reason = CAP_REASON_WEAK_CORE.format(detail="coding 37.5% < 60%", cap=6)
+    assert expected_weak_reason in summary.cap_reasons
+    patch = build_patch(
+        "m",
+        quality=summary.quality,
+        benchmarks=summary.benchmarks,
+        catalog_version="2026-12-14",
+        axes_present=summary.axes_present,
+    )
+    # High needle/recall scores cannot mask broken code execution: capped <= 6.
+    assert patch["power"] <= 6
+    assert expected_weak_reason in patch["power_provenance"]["override_reason"]
+
+
+def test_frontier_agent_loop_with_core_axes_unlocks_power_10():
+    rows = [_scored_row(a, 47, 50) for a in ("agent_loop", "code-exec", "forge", "ds4-eval")]
+    summary = _single_group_summary(rows)
+    assert all(v == 94.0 for v in summary.benchmarks.values())
+    assert summary.raw_power == 10
+    assert summary.power_cap == 10
+    assert summary.cap_reasons == ()
+    patch = build_patch(
+        "frontier-x",
+        quality=summary.quality,
+        benchmarks=summary.benchmarks,
+        catalog_version="2026-12-14",
+        axes_present=summary.axes_present,
+    )
+    assert patch["power"] == 10
+    # Only the honest partial-coverage note remains (4 of 6 core axes).
+    assert patch["power_provenance"]["override_reason"] == PARTIAL_COVERAGE_NOTE.format(
+        present=4, total=len(CORE_AXES)
+    )
+
+
+def test_frontier_band_88_to_93_unlocks_power_9():
+    rows = [_scored_row(a, 45, 50) for a in ("agent_loop", "code-exec", "forge", "ds4-eval")]
+    summary = _single_group_summary(rows)
+    assert summary.raw_power == 9
+    assert summary.power_cap == 10
+    patch = build_patch(
+        "frontier-x",
+        quality=summary.quality,
+        benchmarks=summary.benchmarks,
+        catalog_version="2026-12-14",
+        axes_present=summary.axes_present,
+    )
+    assert patch["power"] == 9
+
+
+def test_frontier_without_tool_use_caps_at_power_9():
+    rows = [_scored_row(a, 47, 50) for a in ("agent_loop", "code-exec", "ds4-eval", "longctx")]
+    summary = _single_group_summary(rows)
+    assert summary.axes_present == 4
+    assert summary.raw_power == 10
+    assert summary.power_cap == 9  # agent_loop present, tool_use missing
+    patch = build_patch(
+        "frontier-x",
+        quality=summary.quality,
+        benchmarks=summary.benchmarks,
+        catalog_version="2026-12-14",
+        axes_present=summary.axes_present,
+    )
+    assert patch["power"] == 9
+    assert (
+        CAP_REASON_AGENT_LOOP_MISSING_CORE.format(cap=9)
+        in patch["power_provenance"]["override_reason"]
+    )
+
+
+def test_emitted_patches_have_zero_schema_additions_and_no_leaks():
+    rows = [
+        _scored_row("agent_loop", 47, 50),
+        _scored_row("code-exec", 19, 20),
+        _scored_row("forge", 19, 20),
+        _scored_row("ds4-eval", 19, 20),
+        _scored_row("longctx", 8, 8),
+        _scored_row("math", 9, 10),
+    ]
+    summary = _single_group_summary(rows)
+    patch = build_patch(
+        "schema-x",
+        quality=summary.quality,
+        benchmarks=summary.benchmarks,
+        catalog_version="2026-12-14",
+        axes_present=summary.axes_present,
+    )
+    manifest = build_manifest([patch], catalog_version="2026-12-14")
+    validated = validate_calibration_patch(manifest)
+    # The dataclass carries diagnostics that must never reach emitted documents.
+    assert isinstance(summary.raw_power, int)
+    assert isinstance(summary.power_cap, int)
+    assert isinstance(summary.cap_reasons, tuple)
+    assert set(validated) == {"manifest_version", "catalog_version", "patches"}
+    emitted = validated["patches"][0]
+    assert set(emitted) <= _MODEL_FIELDS
+    assert set(emitted["power_provenance"]) == _PROVENANCE_FIELDS
+    json_text = format_patch_json(validated)
+    yaml_text = format_patch_yaml(validated)
+    for diagnostic in ("raw_power", "power_cap", "cap_reasons"):
+        assert diagnostic not in json_text
+        assert diagnostic not in yaml_text
+    # Content-leak checks stay intact on the emitted document shape.
+    leaked = json.loads(json_text)
+    leaked["patches"][0]["power_provenance"]["reasoning_content"] = "trace"
+    with pytest.raises(ValueError):
+        validate_calibration_patch(leaked)
