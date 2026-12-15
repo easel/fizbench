@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import sys
+import time
 
 import pytest
 
@@ -195,6 +197,61 @@ def test_timeout_fails_closed():
     assert row.outcome == "failed" and row.failure_reason == "other"
     with pytest.raises(AdapterError, match="timed out"):
         adapter.run(AgentRequest(model="m", timeout_s=0.3))
+
+
+def test_timeout_kills_forked_grandchild(tmp_path):
+    """Regression: the whole process group is SIGKILLed on adapter timeout.
+
+    The runner forks a long-sleeping grandchild before blocking itself; after
+    the timeout the adapter must have killed BOTH (start_new_session +
+    os.killpg), not just the direct child.
+    """
+    pid_file = tmp_path / "grandchild.pid"
+    runner = "\n".join(
+        [
+            "import os, sys, time",
+            "pid = os.fork()",
+            "if pid == 0:",
+            "    time.sleep(60)",
+            "    os._exit(0)",
+            f"open({str(pid_file)!r}, 'w').write(str(pid))",
+            "time.sleep(60)",
+        ]
+    )
+    adapter = SubprocessJsonlAdapter(
+        build_command=lambda req: [sys.executable, "-c", runner, str(pid_file)],
+        default_timeout_s=0.5,
+    )
+    with pytest.raises(AdapterError, match="timed out"):
+        adapter.run(AgentRequest(model="m"))
+    grandchild_pid = int(pid_file.read_text())
+    deadline = time.monotonic() + 5.0
+    alive = True
+    while time.monotonic() < deadline:
+        try:
+            os.kill(grandchild_pid, 0)
+        except ProcessLookupError:
+            alive = False
+            break
+        time.sleep(0.1)
+    assert not alive, f"grandchild {grandchild_pid} survived the adapter timeout"
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["context_out", "no_slot_or_router_error", "stopped_without_edit"],
+)
+def test_infra_failure_reason_promotes_to_failed(reason):
+    """Infra-ish runner failure reasons map onto outcome=failed (not rejected)."""
+    runner = (
+        "import json;"
+        f"print(json.dumps({{'type': 'result', 'passed': False,"
+        f" 'failure_reason': '{reason}'}}))"
+    )
+    adapter = SubprocessJsonlAdapter(build_command=lambda req: _runner_script(runner))
+    row = run_adapter_row(adapter, AgentRequest(model="m"), host="mac")
+    assert row.outcome == "failed" and row.failure_reason == reason
+    assert row.accepted_at_first_review == "no"
 
 
 def test_nonzero_exit_fails_closed():

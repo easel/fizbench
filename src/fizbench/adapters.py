@@ -22,6 +22,8 @@ rather than fabricating success telemetry.
 from __future__ import annotations
 
 import json
+import os
+import signal
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -32,6 +34,36 @@ from fizbench.results_csv import ResultRow
 
 #: Harness identities accepted by CONTRACT-003 §1.
 HARNESSES = ("direct", "fizeau-native", "agp", "herdr", "orca", "omnigent")
+
+#: Infra-ish failure reasons a runner may report: these describe transport /
+#: routing / context failures rather than a graded wrong answer, so they map
+#: onto ``outcome=failed`` (result-schema.md enum), never ``rejected``.
+INFRA_FAILURE_REASONS = frozenset(
+    {"context_out", "no_slot_or_router_error", "stopped_without_edit"}
+)
+
+
+def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
+    """SIGKILL the child's whole process group so forked grandchildren die too.
+
+    Mirrors :mod:`fizbench.areas.code_exec`: POSIX runs get a fresh session
+    (:func:`subprocess.Popen` ``start_new_session``) and the entire group is
+    killed; macOS can transiently report EPERM while the session leader exits,
+    so the kill is retried once after a brief wait.
+    """
+    if os.name == "posix":
+        try:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except PermissionError:
+                # macOS can report EPERM while the session leader is exiting.
+                proc.wait(timeout=0.1)
+                os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    else:
+        proc.kill()
+    proc.wait()
 
 
 class AdapterError(RuntimeError):
@@ -159,8 +191,10 @@ def task_result_to_row(
     """Map a normalized task result into the 12-field CSV exporter row shape.
 
     ``passed=False`` fails closed onto ``outcome=rejected`` unless the runner
-    reported an explicit infra-ish ``failure_reason``; missing values stay
-    ``None`` (empty cells), never fabricated zeros.
+    reported an explicit infra-ish ``failure_reason`` (see
+    :data:`INFRA_FAILURE_REASONS`, which promote the row onto
+    ``outcome=failed``); missing values stay ``None`` (empty cells), never
+    fabricated zeros.
     """
     if result.passed:
         outcome = "accepted"
@@ -168,9 +202,11 @@ def task_result_to_row(
     else:
         outcome = "rejected"
         failure_reason = result.failure_reason or fallback_failure_reason
+        if failure_reason in INFRA_FAILURE_REASONS:
+            outcome = "failed"
     rounds = result.review_rounds if isinstance(result.review_rounds, int) else 0
     if job_kind == "review" or outcome != "accepted":
-        accepted_first = "no" if outcome == "rejected" else "na"
+        accepted_first = "no" if outcome in ("rejected", "failed") else "na"
     else:
         accepted_first = "yes" if rounds == 0 else "no"
     return ResultRow(
@@ -215,21 +251,26 @@ class SubprocessJsonlAdapter:
         timeout = request.timeout_s if request.timeout_s is not None else self.default_timeout_s
         started = time.monotonic()
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 argv,
-                check=False,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=timeout,
+                start_new_session=os.name == "posix",
             )
         except FileNotFoundError as exc:
             raise AdapterError(f"harness binary not found: {argv[0]}") from exc
+        try:
+            stdout, _stderr = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as exc:
+            # Kill the WHOLE process group (start_new_session above) so a
+            # runner's forked grandchildren cannot outlive the timeout.
+            _kill_process_tree(proc)
             raise AdapterError(f"harness timed out after {timeout}s") from exc
         if proc.returncode != 0:
             raise AdapterError(f"harness exited non-zero ({proc.returncode})")
         elapsed_min = max((time.monotonic() - started) / 60.0, 0.0)
-        events, record = parse_jsonl_lines(proc.stdout.splitlines())
+        events, record = parse_jsonl_lines(stdout.splitlines())
         result = task_result_from_record(events, record)
         if result.duration_min is None:
             result = TaskResult(**{**vars(result), "duration_min": round(elapsed_min, 3)})

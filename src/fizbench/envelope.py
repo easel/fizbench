@@ -83,11 +83,21 @@ _CONTENT_KEYS = frozenset(
     }
 )
 
+# Reasoning-trace keys carried by raw run_case rows (``msg.get("reasoning")``
+# etc.). ``build_envelope`` scrubs these too. They deliberately live OUTSIDE
+# ``_CONTENT_KEYS`` because ``calibrate.py`` reuses that set as its
+# forbidden-field check, where "reasoning" is a legitimate benchmark-axis
+# name rather than content (calibrate hardening is Fix Slice R1B).
+_REASONING_TRACES = frozenset({"reasoning_content", "reasoning", "thinking"})
+
+#: Full scrub set applied by :func:`_scrub` / :func:`sanitize_record`.
+_SCRUB_KEYS = _CONTENT_KEYS | _REASONING_TRACES
+
 
 def _scrub(value: Any) -> Any:
     """Recursively drop content keys from mappings / lists."""
     if isinstance(value, Mapping):
-        return {k: _scrub(v) for k, v in value.items() if k not in _CONTENT_KEYS}
+        return {k: _scrub(v) for k, v in value.items() if k not in _SCRUB_KEYS}
     if isinstance(value, list):
         return [_scrub(v) for v in value]
     return value
@@ -114,12 +124,21 @@ def build_envelope(
     if harness not in HARNESS_VALUES:
         raise ValueError(f"harness must be one of {sorted(HARNESS_VALUES)}")
     ts = timestamp or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    out_records: list[dict[str, Any]] = []
+    for record in records:
+        rec = sanitize_record(record)
+        # CONTRACT-003 §2 field 5: per-record harness_version defaults to the
+        # envelope-level value when the caller did not stamp it explicitly.
+        if harness_version is not None and not rec.get("harness_version"):
+            rec["harness_version"] = harness_version
+        out_records.append(rec)
     return {
         "schema_version": SCHEMA_VERSION,
         "run_id": run_id.strip(),
         "harness": harness,
+        "harness_version": harness_version,
         "timestamp": ts,
-        "records": [sanitize_record(r) for r in records],
+        "records": out_records,
     }
 
 

@@ -25,6 +25,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, TextIO
 
+from fizbench.envelope import sanitize_record
+
 __all__ = [
     "Profile",
     "PROFILES",
@@ -33,6 +35,7 @@ __all__ = [
     "BudgetTracker",
     "checkpoint_key",
     "load_completed_keys",
+    "load_checkpoint_rows",
     "append_checkpoint_row",
 ]
 
@@ -50,6 +53,11 @@ CHECKPOINT_FIELDS: tuple[str, ...] = (
     "reasoning_tokens",
     "timestamp",
 )
+
+#: Optional payload key on a checkpoint row holding the sanitized, content-free
+#: result record for the case, so a resumed run can export the COMPLETE run
+#: (pass rate / CSV / envelope) instead of only the newly-run slice.
+CHECKPOINT_RECORD_FIELD = "record"
 
 
 @dataclass(frozen=True)
@@ -147,9 +155,9 @@ class BudgetTracker:
         return max(0.0, self._clock() - self._started_at)
 
     def _exhaustion_reason(self) -> str | None:
-        if self.max_wall_seconds is not None and self.elapsed_seconds > self.max_wall_seconds:
+        if self.max_wall_seconds is not None and self.elapsed_seconds >= self.max_wall_seconds:
             return (
-                f"wall budget exhausted ({self.elapsed_seconds:.1f}s > {self.max_wall_seconds:g}s)"
+                f"wall budget exhausted ({self.elapsed_seconds:.1f}s >= {self.max_wall_seconds:g}s)"
             )
         if self.max_cases is not None and self.cases_run >= self.max_cases:
             return f"case budget exhausted ({self.cases_run} >= {self.max_cases})"
@@ -222,6 +230,42 @@ def load_completed_keys(path: str | os.PathLike[str]) -> set[tuple[str, str]]:
     return done
 
 
+def load_checkpoint_rows(path: str | os.PathLike[str]) -> dict[tuple[str, str], dict[str, Any]]:
+    """Read a checkpoint JSONL file into ``{(area, case_id): record}``.
+
+    Only rows carrying a :data:`CHECKPOINT_RECORD_FIELD` payload contribute;
+    older checkpoints (and malformed lines) are skipped silently, mirroring
+    :func:`load_completed_keys`, so callers can fall back to plain skip
+    accounting when no record was stored.
+    """
+    p = os.fspath(path)
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    if not os.path.exists(p):
+        return out
+    with open(p, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(row, Mapping):
+                continue
+            area, case_id = row.get("area"), row.get("case_id")
+            record = row.get(CHECKPOINT_RECORD_FIELD)
+            if (
+                isinstance(area, str)
+                and isinstance(case_id, str)
+                and area
+                and case_id
+                and isinstance(record, Mapping)
+            ):
+                out[(area, case_id)] = dict(record)
+    return out
+
+
 def append_checkpoint_row(
     path: str | os.PathLike[str],
     row: Mapping[str, Any],
@@ -246,6 +290,11 @@ def append_checkpoint_row(
         if name == "timestamp":
             value = value or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         out[name] = value
+    record = row.get(CHECKPOINT_RECORD_FIELD)
+    if isinstance(record, Mapping):
+        # Content-free result payload so resumes export the complete run;
+        # scrubbed through the CONTRACT-003 §2 allowlist like envelopes.
+        out[CHECKPOINT_RECORD_FIELD] = sanitize_record(record)
     line = json.dumps(out, ensure_ascii=False, sort_keys=False)
     if dest is not None:
         dest.write(line + "\n")

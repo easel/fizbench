@@ -16,6 +16,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from fizbench import __version__
 from fizbench._display import format_row
@@ -49,6 +50,7 @@ from fizbench.profiles import (
     append_checkpoint_row,
     checkpoint_key,
     get_profile,
+    load_checkpoint_rows,
     load_completed_keys,
     resolve_case_selection,
 )
@@ -128,10 +130,50 @@ def _write_area_json(
 
 
 def _endpoint_host(url: str) -> str:
-    """Host portion of a base URL (fallback: the URL itself, whitespace-free)."""
-    if "://" in url:
-        return url.split("://", 1)[1].split("/", 1)[0]
-    return url
+    """Execution host per ``result-schema.md``: lowercased hostname, no port.
+
+    URL inputs go through :func:`urllib.parse.urlparse` (so IPv6 brackets and
+    ports are stripped); anything else falls back to the lowercased authority /
+    whole string, whitespace-trimmed.
+    """
+    cleaned = url.strip()
+    if "://" in cleaned:
+        parsed = urlparse(cleaned)
+        if parsed.hostname:
+            return parsed.hostname.lower()
+        return cleaned.split("://", 1)[1].split("/", 1)[0].lower()
+    return cleaned.lower()
+
+
+def _classify_phase2_failure(row: dict[str, Any]) -> tuple[str, str]:
+    """Split a failed row into ``(outcome, failure_reason)`` per result-schema.
+
+    Infra-ish failures (transport errors, context exhaustion, router/slot
+    problems) map onto ``outcome=failed`` with a mapped infra reason; a row
+    that completed the HTTP round-trip but graded wrong stays
+    ``outcome=rejected`` / ``test_or_ci_failure``.
+    """
+    err = str(row.get("error") or "").lower()
+    status = row.get("http_status")
+    if not err:
+        return "rejected", "test_or_ci_failure"
+    if "context" in err or "too long" in err or "max_ctx" in err:
+        return "failed", "context_out"
+    if (
+        isinstance(status, int)
+        and status >= 500
+        or "rate limit" in err
+        or "429" in err
+        or "no slot" in err
+        or "slot" in err
+        or "router" in err
+        or "quota" in err
+        or "capacity" in err
+    ):
+        return "failed", "no_slot_or_router_error"
+    # Anything else infra-side (timeouts, connection resets, DNS, ...) fails
+    # closed onto the generic infra reason.
+    return "failed", "other"
 
 
 def _phase2_export(
@@ -157,12 +199,23 @@ def _phase2_export(
         passed = bool(r.get("pass"))
         wall = float(r.get("wall_seconds") or 0.0)
         ttft = r.get("ttft_seconds")
+        # result-schema.md review-rounds rule: an automated bench pass has no
+        # human review rounds, so ``accepted_at_first_review="yes"`` is only
+        # valid together with ``review_rounds == 0``.
+        if passed:
+            outcome, failure_reason = "accepted", "none"
+            accepted_first = "yes"
+            review_rounds = 0
+        else:
+            outcome, failure_reason = _classify_phase2_failure(r)
+            accepted_first = "no"
+            review_rounds = 0
         csv_rows.append(
             {
-                "outcome": "accepted" if passed else "rejected",
-                "accepted_at_first_review": "yes" if passed else "no",
-                "review_rounds": 1,
-                "failure_reason": "none" if passed else "other",
+                "outcome": outcome,
+                "accepted_at_first_review": accepted_first,
+                "review_rounds": review_rounds,
+                "failure_reason": failure_reason,
                 "duration_min": round(wall / 60.0, 3),
                 "input_tokens": r.get("prompt_tokens"),
                 "cached_read_tokens": r.get("cached_read_tokens"),
@@ -227,9 +280,10 @@ def _warn_phase2_scope(args: argparse.Namespace, where: str) -> None:
     """Note on stderr when Phase 2B flags are set outside the supported path.
 
     Budget/resume/checkpoint/export wiring currently covers standard
-    single-area runs; sweeps and the forked forge / agent_recorded runners
-    ignore these flags for now (Phase 3 follow-up). Warn rather than fail
-    silently so an operator does not think caps were enforced.
+    single-area sequential runs; sweeps, the forked forge / agent_recorded
+    runners, and ``--parallel > 1`` ignore these flags for now (Phase 3
+    follow-up). Warn rather than fail silently so an operator does not think
+    caps were enforced.
     """
     active = [
         name
@@ -237,6 +291,7 @@ def _warn_phase2_scope(args: argparse.Namespace, where: str) -> None:
             ("--profile", getattr(args, "profile", None)),
             ("--max-wall-seconds", getattr(args, "max_wall_seconds", None)),
             ("--max-cases", getattr(args, "max_cases", None)),
+            ("--max-total-tokens", getattr(args, "max_total_tokens", None)),
             ("--resume", getattr(args, "resume", None)),
             ("--results-csv", getattr(args, "results_csv", None)),
             ("--results-envelope", getattr(args, "results_envelope", None)),
@@ -774,6 +829,13 @@ def main() -> int:
         "this many cases have completed in the run.",
     )
     ap.add_argument(
+        "--max-total-tokens",
+        type=int,
+        default=None,
+        help="Run-budget guard: stop cleanly before starting a new case once "
+        "the run's cumulative prompt+completion token total reaches this value.",
+    )
+    ap.add_argument(
         "--resume",
         type=Path,
         default=None,
@@ -806,6 +868,8 @@ def main() -> int:
         ap.error("--max-wall-seconds must be > 0")
     if args.max_cases is not None and args.max_cases < 1:
         ap.error("--max-cases must be >= 1")
+    if args.max_total_tokens is not None and args.max_total_tokens <= 0:
+        ap.error("--max-total-tokens must be > 0")
 
     # ── Profile resolution (Phase 2B). Profile supplies defaults only —
     # explicit --questions / --longctx-tier always win. Resolved here so
@@ -1238,15 +1302,39 @@ def main() -> int:
         return row, graded
 
     rows: list[dict[str, Any]] = []
-    # Phase 2B budget guard + resumable checkpoints (sequential path). The
-    # parallel path ignores both for now — concurrent futures are already
-    # in flight when a cap trips (Phase 3 follow-up).
+    # Phase 2B budget guard + resumable checkpoints (sequential path only).
+    # The parallel path warns and ignores both (concurrent futures are
+    # already in flight when a cap trips; Phase 3 follow-up).
     tracker: BudgetTracker | None = None
-    if args.max_wall_seconds is not None or args.max_cases is not None:
-        tracker = BudgetTracker(max_wall_seconds=args.max_wall_seconds, max_cases=args.max_cases)
+    if (
+        args.max_wall_seconds is not None
+        or args.max_cases is not None
+        or args.max_total_tokens is not None
+    ):
+        tracker = BudgetTracker(
+            max_wall_seconds=args.max_wall_seconds,
+            max_cases=args.max_cases,
+            max_total_tokens=args.max_total_tokens,
+        )
     completed_keys = load_completed_keys(args.resume) if args.resume is not None else set()
     resumed_skipped = 0
     if args.parallel > 1:
+        # Parallel runs cannot enforce budget/resume mid-flight: say so loudly
+        # instead of letting caps silently do nothing.
+        budget_or_resume_active = any(
+            value is not None
+            for value in (
+                args.max_wall_seconds,
+                args.max_cases,
+                args.max_total_tokens,
+                args.resume,
+            )
+        )
+        if budget_or_resume_active:
+            _warn_phase2_scope(
+                args,
+                f"--parallel={args.parallel} runs (budget/resume ignored)",
+            )
         # Parallel runner: stateless HTTP gateways (OpenRouter etc.) can
         # serve many concurrent requests. Local single-GPU servers just
         # queue them. Output streams "as completed" but the JSON-out rows
@@ -1261,10 +1349,21 @@ def main() -> int:
                 print(format_row(row["_idx"], row, graded), flush=True)
         rows.sort(key=lambda r: r["_idx"])
     else:
+        # Sanitized result payloads persisted alongside completed keys, so a
+        # resumed run exports the COMPLETE run (pass rate / CSV / envelope)
+        # rather than only the newly-run tail.
+        resumed_records = load_checkpoint_rows(args.resume) if args.resume is not None else {}
+        resumed_merged = 0
         for idx, case in enumerate(selected, start=1):
             key = checkpoint_key(args.area, str(case.get("id")))
             if key in completed_keys:
                 resumed_skipped += 1
+                record = resumed_records.get(key)
+                if record:
+                    merged = dict(record)
+                    merged["_idx"] = idx
+                    rows.append(merged)
+                    resumed_merged += 1
                 continue
             if tracker is not None and not tracker.allow_case():
                 print(
@@ -1277,10 +1376,16 @@ def main() -> int:
             row, graded = _do((idx, case))
             rows.append(row)
             print(format_row(idx, row, graded), flush=True)
+            if longctx.is_skipped_ctx_limit_row(row):
+                # Context-limit skips never reached the model: they must not
+                # consume --max-cases nor stick permanently in the checkpoint
+                # (a later resume with a larger context should still run them).
+                continue
             if tracker is not None:
                 tokens = (row.get("prompt_tokens") or 0) + (row.get("completion_tokens") or 0)
                 tracker.note_case(wall_seconds=row.get("wall_seconds"), tokens=tokens)
             if args.resume is not None:
+                checkpoint_record = {k: v for k, v in row.items() if k not in ("_idx", "graded")}
                 append_checkpoint_row(
                     args.resume,
                     {
@@ -1293,12 +1398,17 @@ def main() -> int:
                         "completion_tokens": row.get("completion_tokens"),
                         "cached_read_tokens": row.get("cached_read_tokens"),
                         "reasoning_tokens": row.get("reasoning_tokens"),
+                        "record": checkpoint_record,
                     },
                 )
+        if resumed_merged:
+            # Interleave resumed rows back into selection order.
+            rows.sort(key=lambda r: r.get("_idx", 0))
         if resumed_skipped:
             print(
                 f"[fizbench] resume: skipped {resumed_skipped} already-completed case(s) "
-                f"from {args.resume}",
+                f"from {args.resume}"
+                + (f" ({resumed_merged} restored into results)" if resumed_merged else ""),
                 flush=True,
             )
     for r in rows:
