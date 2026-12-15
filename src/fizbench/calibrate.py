@@ -18,7 +18,10 @@ recorded explicitly rather than silently inflating Quality.
 Accepts either a CONTRACT-003 §2 envelope JSON (``{"schema_version": ...,
 "records": [...]}``) or raw JSONL result rows. Emits ``fizeau``
 ``internal/modelcatalog/catalog/models.yaml`` manifest v5 patch documents in
-strict-validated JSON or deterministic stdlib YAML form. Stdlib-only.
+strict-validated JSON or deterministic stdlib YAML form, and (item 152,
+``easel/fizeau`` v0.18.0) opt-in ``[]modelcatalog.CalibrationRecord`` exports
+via :func:`build_calibration_records` / :func:`validate_calibration_records`
+and the ``--records-out`` CLI flags. Stdlib-only.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from fractions import Fraction
 from typing import Any
 
@@ -53,13 +56,61 @@ __all__ = [
     "quality_to_raw_power",
     "build_patch",
     "build_manifest",
+    "build_calibration_records",
     "validate_calibration_patch",
+    "validate_calibration_records",
     "format_patch_json",
     "format_patch_yaml",
+    "format_records_json",
+    "format_records_yaml",
     "main",
 ]
 
 METHOD = "fizbench-calibrate/v1"
+
+#: Exact ``method`` literal required by ``easel/fizeau`` v0.18.0
+#: ``internal/modelcatalog.ApplyCalibration`` validation.
+CALIBRATION_RECORD_METHOD = "empirical_calibration"
+
+#: Strict field allowlist for one ``easel/fizeau`` v0.18.0
+#: ``internal/modelcatalog/calibration.go`` ``CalibrationRecord``; mirrors the
+#: Go struct tags exactly (``quant_label``/``speed_tokens_per_sec`` are
+#: ``omitempty``).
+_CALIBRATION_RECORD_FIELDS = frozenset(
+    {
+        "model_id",
+        "quant_label",
+        "quality",
+        "n_graded",
+        "speed_tokens_per_sec",
+        "suite",
+        "captured_at",
+        "method",
+    }
+)
+_CALIBRATION_RECORD_REQUIRED = _CALIBRATION_RECORD_FIELDS - {"quant_label", "speed_tokens_per_sec"}
+
+#: Quant tokens meaning "no measured quantization": ``group_key`` synthesizes
+#: ``"default"`` when neither ``quant`` nor ``backend`` is present, so these
+#: omit ``quant_label`` rather than fabricating one (Go ``omitempty``).
+_QUANT_LABEL_OMIT = frozenset({"", "unknown", "default"})
+
+#: RFC 3339 timestamp shape with an explicit zone (``Z``/``z`` or ±HH:MM);
+#: ``time.Time`` in Go rejects naive timestamps, so the zone is mandatory here.
+_RFC3339_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2})$"
+)
+
+#: Substrings rejected anywhere inside exported record keys/values so no secret
+#: material or prompt/output content can ride along into ``fizeau`` catalogs.
+_SENSITIVE_SUBSTRINGS = (
+    "api_key",
+    "apikey",
+    "secret",
+    "password",
+    "bearer",
+    "private_key",
+)
 
 #: Transparent difficulty-weighted composite weights per canonical area
 #: (Phase 4A polish P4A-2; unknown/extra areas fall back to 1.0). ``agent_loop``
@@ -785,6 +836,319 @@ def format_patch_json(manifest: Mapping[str, Any]) -> str:
     return json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
 
 
+# ── easel/fizeau v0.18.0 CalibrationRecord export (item 152) ────────────────
+#
+
+
+def _parse_rfc3339_utc(value: Any) -> datetime | None:
+    """Parse an RFC 3339 timestamp with explicit zone into UTC; ``None`` invalid."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not _RFC3339_RE.match(text):
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00").replace("z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def _format_utc_z(moment: datetime) -> str:
+    """Render a datetime as RFC 3339 UTC ``YYYY-MM-DDTHH:MM:SSZ`` (Go-parseable)."""
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _numeric_positive(value: Any) -> float | None:
+    """Finite ``> 0`` number (never ``bool``); ``None`` otherwise."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    num = float(value)
+    return num if math.isfinite(num) and num > 0 else None
+
+
+def _row_speed_tokens_per_sec(record: Mapping[str, Any]) -> float | None:
+    """Measured decode throughput for one row; ``None`` when unmeasured.
+
+    Strictly derived from measured timing plus output-token fields present on
+    the input envelope — server decode split first, then server-reported
+    ``decode_tokens_per_sec``, then wall-clock throughput — never fabricated.
+    """
+    timing = record.get("timing")
+    timing = timing if isinstance(timing, Mapping) else {}
+    tokens = record.get("tokens")
+    completion = tokens.get("completion_tokens") if isinstance(tokens, Mapping) else None
+    if completion is None:
+        completion = record.get("completion_tokens")
+    completion = _numeric_positive(completion)
+    decode_ms = _numeric_positive(timing.get("decode_ms"))
+    if completion is not None and decode_ms is not None:
+        return completion / (decode_ms / 1000.0)
+    server_tps = _numeric_positive(timing.get("decode_tokens_per_sec"))
+    if server_tps is not None:
+        return server_tps
+    wall_s = _numeric_positive(timing.get("wall_seconds"))
+    if completion is not None and wall_s is not None:
+        return completion / wall_s
+    return None
+
+
+def _record_suite(suite_prefix: str, axis: str, think_mode: str) -> str:
+    """``f"{prefix}/{axis}"`` plus the ``:think-on``/``:think-off`` disambiguator."""
+    suite = f"{suite_prefix}/{axis}"
+    if think_mode in ("on", "off"):
+        suite += f":think-{think_mode}"
+    return suite
+
+
+def _resolve_quant_label(group_quant: Any, explicit: str | None) -> str | None:
+    """Resolved ``quant_label`` or ``None`` to omit the field entirely."""
+    candidate = explicit if explicit is not None else (str(group_quant) if group_quant else "")
+    candidate = candidate.strip()
+    return candidate if candidate.lower() not in _QUANT_LABEL_OMIT else None
+
+
+def build_calibration_records(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    suite_prefix: str = "fizbench",
+    quant_label: str | None = None,
+    captured_at: str | None = None,
+) -> list[dict[str, Any]]:
+    """Build the ``[]modelcatalog.CalibrationRecord`` export list (item 152).
+
+    Emits one record per graded area (``f"{suite_prefix}/{area}"``) plus one
+    composite record (``f"{suite_prefix}/composite"``) per calibration group;
+    records whose resolved ``thinking_mode`` is ``"on"``/``"off"`` carry the
+    ``:think-on``/``:think-off`` suite suffix so both variants never overwrite
+    each other in ``fizeau``'s ``ApplyCalibration`` deduplication by
+    ``(suite, quant_label)``. ``quality`` is the unrounded area pass rate /
+    composite percentage divided by ``100.0`` (cleanly rounded to 6 decimals);
+    ``speed_tokens_per_sec`` appears only when measured from timing plus
+    output-token fields on the input rows. Deterministically sorted by
+    ``(model_id, suite, quant_label)``.
+
+    ``captured_at`` precedence: explicit RFC 3339 ``captured_at`` argument
+    (normalized to UTC ``Z``), else the latest valid timestamp among the
+    group's input rows normalized to UTC ``Z``, else current UTC time.
+    Raises ``ValueError`` for an empty ``suite_prefix`` or invalid explicit
+    ``captured_at``.
+    """
+    prefix = suite_prefix.strip() if isinstance(suite_prefix, str) else ""
+    if not prefix:
+        raise ValueError("suite_prefix must be a non-empty string")
+    explicit_ts: str | None = None
+    if captured_at is not None:
+        moment = _parse_rfc3339_utc(captured_at)
+        if moment is None:
+            raise ValueError(
+                f"captured_at must be an RFC 3339 timestamp with an explicit "
+                f"timezone offset or Z, got {captured_at!r}"
+            )
+        explicit_ts = _format_utc_z(moment)
+    now_ts = _format_utc_z(datetime.now(timezone.utc))
+    groups = aggregate_results(rows)
+    latest_dt: dict[tuple[str, str, str, str], datetime] = {}
+    speeds: dict[tuple[tuple[str, str, str, str], str], list[float]] = {}
+    for record in rows:
+        key = group_key(record)
+        if key is None:
+            continue
+        moment = _parse_rfc3339_utc(record.get("timestamp"))
+        if moment is not None and (key not in latest_dt or moment > latest_dt[key]):
+            latest_dt[key] = moment
+        # Timing evidence tracks only rows that actually contribute grading.
+        if _row_passed_total(record) is None:
+            continue
+        area = normalize_area(record.get("area"))
+        rate = _row_speed_tokens_per_sec(record)
+        if area is None or rate is None:
+            continue
+        speeds.setdefault((key, area), []).append(rate)
+        speeds.setdefault((key, "__composite__"), []).append(rate)
+    records: list[dict[str, Any]] = []
+    for key in sorted(groups):
+        model_id, group_quant, think_mode, _style = key
+        areas = groups[key]
+        quant = _resolve_quant_label(group_quant, quant_label)
+        captured = (
+            explicit_ts
+            if explicit_ts is not None
+            else (_format_utc_z(latest_dt[key]) if key in latest_dt else now_ts)
+        )
+        total_graded = 0
+        for area, counts in sorted(areas.items()):
+            passed, total = counts
+            if total <= 0:
+                continue  # n_graded must be int > 0; skip unusable buckets
+            total_graded += total
+            pct_exact = Fraction(passed * 100, total)
+            rates = speeds.get((key, area))
+            record: dict[str, Any] = {
+                "model_id": model_id,
+                "quality": round(float(pct_exact) / 100.0, 6),
+                "n_graded": total,
+                "suite": _record_suite(prefix, area, think_mode),
+                "captured_at": captured,
+                "method": CALIBRATION_RECORD_METHOD,
+            }
+            if quant is not None:
+                record["quant_label"] = quant
+            if rates:
+                speed = round(sum(rates) / len(rates), 2)
+                if speed > 0:
+                    record["speed_tokens_per_sec"] = speed
+            records.append(record)
+        if total_graded > 0:
+            summary = summarize_group(areas)
+            composite: dict[str, Any] = {
+                "model_id": model_id,
+                "quality": round(float(summary.quality_raw) / 100.0, 6),
+                "n_graded": total_graded,
+                "suite": _record_suite(prefix, "composite", think_mode),
+                "captured_at": captured,
+                "method": CALIBRATION_RECORD_METHOD,
+            }
+            if quant is not None:
+                composite["quant_label"] = quant
+            rates = speeds.get((key, "__composite__"))
+            if rates:
+                speed = round(sum(rates) / len(rates), 2)
+                if speed > 0:
+                    composite["speed_tokens_per_sec"] = speed
+            records.append(composite)
+    return sorted(
+        records,
+        key=lambda rec: (rec["model_id"], rec["suite"], rec.get("quant_label") or ""),
+    )
+
+
+def _record_leak_errors(value: Any, path: tuple[str, ...] = ()) -> list[str]:
+    """Zero content-leak keys / sensitive substrings anywhere inside a record."""
+    errors: list[str] = []
+    forbidden = _CONTENT_KEYS | _CALIBRATE_LEAK_KEYS
+    where = "/".join(path) if path else "record"
+    if isinstance(value, Mapping):
+        for key, val in value.items():
+            key_text = key if isinstance(key, str) else str(key)
+            at = f"{where}.{key_text}"
+            if key_text in forbidden:
+                errors.append(f"{at}: forbidden content field {key_text!r}")
+            lowered = key_text.lower()
+            hits = [s for s in _SENSITIVE_SUBSTRINGS if s in lowered]
+            if hits:
+                errors.append(f"{at}: sensitive substring(s) {hits} in field name")
+            errors.extend(_record_leak_errors(val, path + (key_text,)))
+    elif isinstance(value, list):
+        for idx, item in enumerate(value):
+            errors.extend(_record_leak_errors(item, path + (str(idx),)))
+    elif isinstance(value, str):
+        lowered = value.lower()
+        hits = [s for s in _SENSITIVE_SUBSTRINGS if s in lowered]
+        if hits:
+            errors.append(f"{where}: sensitive substring(s) {hits} in value")
+    return errors
+
+
+def validate_calibration_records(records: Any) -> list[str]:
+    """Strict ``[]CalibrationRecord`` validator; returns a list of error strings.
+
+    An empty list means the export is safe for ``easel/fizeau`` v0.18.0
+    ``ApplyCalibration``. Enforces the exact Go struct contract: required /
+    optional field allowlist, trimmed non-empty ``model_id``/``suite``,
+    ``method == "empirical_calibration"``, ``n_graded`` int > 0 (never bool),
+    finite ``quality`` within ``[0.0, 1.0]`` (never bool), optional
+    ``speed_tokens_per_sec`` finite ``>= 0`` (never bool), optional non-empty
+    ``quant_label``, RFC 3339 ``captured_at`` with explicit timezone, no
+    conflicting duplicate ``(model_id, suite, quant_label, captured_at)``
+    entries, and zero content-leak keys or sensitive substrings.
+    """
+    if not isinstance(records, list) or not records:
+        return ["records must be a non-empty list of CalibrationRecord mappings"]
+    errors: list[str] = []
+    seen: dict[tuple[str, str, str, str], int] = {}
+    for idx, record in enumerate(records):
+        label = f"records[{idx}]"
+        if not isinstance(record, Mapping):
+            errors.append(f"{label}: must be a mapping, got {type(record).__name__}")
+            continue
+        extra = set(record) - _CALIBRATION_RECORD_FIELDS
+        if extra:
+            errors.append(f"{label}: disallowed fields {sorted(extra)}")
+        missing = _CALIBRATION_RECORD_REQUIRED - set(record)
+        if missing:
+            errors.append(f"{label}: missing required fields {sorted(missing)}")
+        for field_name in ("model_id", "suite"):
+            value = record.get(field_name)
+            if not isinstance(value, str) or not value.strip():
+                errors.append(f"{label}: {field_name} must be a non-empty string")
+        method = record.get("method")
+        if method != CALIBRATION_RECORD_METHOD:
+            errors.append(f"{label}: method must be {CALIBRATION_RECORD_METHOD!r}, got {method!r}")
+        n_graded = record.get("n_graded")
+        if isinstance(n_graded, bool) or not isinstance(n_graded, int) or n_graded <= 0:
+            errors.append(f"{label}: n_graded must be an int > 0, got {n_graded!r}")
+        quality = record.get("quality")
+        if isinstance(quality, bool) or not isinstance(quality, (int, float)):
+            errors.append(f"{label}: quality must be a number, got {quality!r}")
+        elif not math.isfinite(float(quality)) or not 0.0 <= float(quality) <= 1.0:
+            errors.append(f"{label}: quality must be finite and within [0.0, 1.0], got {quality!r}")
+        if "speed_tokens_per_sec" in record:
+            speed = record["speed_tokens_per_sec"]
+            if (
+                isinstance(speed, bool)
+                or not isinstance(speed, (int, float))
+                or not math.isfinite(float(speed))
+                or float(speed) < 0.0
+            ):
+                errors.append(
+                    f"{label}: speed_tokens_per_sec must be omitted unless a "
+                    f"finite number >= 0, got {speed!r}"
+                )
+        if "quant_label" in record:
+            quant = record["quant_label"]
+            if not isinstance(quant, str) or not quant.strip():
+                errors.append(f"{label}: quant_label must be a non-empty string when present")
+        captured = record.get("captured_at")
+        if _parse_rfc3339_utc(captured) is None:
+            errors.append(
+                f"{label}: captured_at must be an RFC 3339 timestamp with an "
+                f"explicit timezone offset or Z, got {captured!r}"
+            )
+        dup_key = (
+            str(record.get("model_id")),
+            str(record.get("suite")),
+            str(record.get("quant_label")),
+            str(record.get("captured_at")),
+        )
+        if dup_key in seen:
+            errors.append(
+                f"{label}: conflicting duplicate (model_id, suite, quant_label, "
+                f"captured_at) entry shared with records[{seen[dup_key]}]"
+            )
+        else:
+            seen[dup_key] = idx
+        errors.extend(_record_leak_errors(record))
+    return errors
+
+
+def format_records_json(records: Sequence[Mapping[str, Any]]) -> str:
+    """Deterministic JSON rendering of a validated ``[]CalibrationRecord`` list."""
+    return json.dumps(list(records), indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+
+
+def format_records_yaml(records: Sequence[Mapping[str, Any]]) -> str:
+    """Deterministic stdlib YAML sequence rendering of ``[]CalibrationRecord``."""
+    items = list(records)
+    if not items:
+        return "[]\n"
+    lines: list[str] = []
+    _emit_yaml(items, 0, lines)
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="fizbench-calibrate",
@@ -793,9 +1157,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--input", required=True, help="CONTRACT-003 §2 envelope JSON or result JSONL"
     )
-    parser.add_argument("--output", required=True, help="destination path for the manifest")
+    parser.add_argument(
+        "--output",
+        default=None,
+        help="destination path for the manifest v5 patch document (required unless --records-out)",
+    )
     parser.add_argument("--format", choices=["yaml", "json"], default="yaml", dest="fmt")
-    parser.add_argument("--catalog-version", required=True, help="catalog date YYYY-MM-DD")
+    parser.add_argument(
+        "--catalog-version",
+        default=None,
+        help="catalog date YYYY-MM-DD (required with --output)",
+    )
     parser.add_argument("--deployment-class", default="hosted")
     parser.add_argument(
         "--as-of", default=None, help="benchmark_as_of date (defaults to catalog version)"
@@ -825,8 +1197,60 @@ def main(argv: Sequence[str] | None = None) -> int:
             "benchmark axes instead of exporting partial coverage"
         ),
     )
+    parser.add_argument(
+        "--records-out",
+        default=None,
+        metavar="PATH",
+        help=(
+            "write validated easel/fizeau v0.18.0 []CalibrationRecord JSON/YAML to PATH "
+            "(format inferred from .yaml/.yml vs .json); exit 2 on validation errors"
+        ),
+    )
+    parser.add_argument(
+        "--records-format",
+        choices=["json", "yaml"],
+        default=None,
+        dest="records_format",
+        help="record export format (default: inferred from --records-out extension, else json)",
+    )
+    parser.add_argument(
+        "--suite-prefix",
+        default="fizbench",
+        metavar="PREFIX",
+        help="suite namespace prefix for CalibrationRecord suites (default: fizbench)",
+    )
+    parser.add_argument(
+        "--quant-label",
+        default=None,
+        metavar="LABEL",
+        help=(
+            "explicit quant_label override for every CalibrationRecord; otherwise the "
+            "group's measured quant is used when non-empty and not 'unknown'"
+        ),
+    )
+    parser.add_argument(
+        "--captured-at",
+        default=None,
+        metavar="RFC3339",
+        help=(
+            "explicit RFC 3339 timestamp (normalized to UTC Z) for CalibrationRecord "
+            "captured_at; otherwise the latest input timestamp, else current UTC time"
+        ),
+    )
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
-    _check_date(args.catalog_version, "catalog-version")
+    if args.output is None and args.records_out is None:
+        parser.error("--output is required unless --records-out is provided")
+    if args.output is not None and args.catalog_version is None:
+        parser.error("--catalog-version is required with --output")
+    if args.captured_at is not None and _parse_rfc3339_utc(args.captured_at) is None:
+        print(
+            f"error: --captured-at must be an RFC 3339 timestamp with an explicit "
+            f"timezone offset or Z, got {args.captured_at!r}",
+            file=sys.stderr,
+        )
+        return 2
+    if args.output is not None:
+        _check_date(args.catalog_version, "catalog-version")
     rows = load_rows(args.input)
     if args.thinking_mode is not None or args.quant is not None:
         kept = []
@@ -885,30 +1309,72 @@ def main(argv: Sequence[str] | None = None) -> int:
             lines.append("no manifest written; add the missing benchmark areas or drop the flag")
             print("\n".join(lines), file=sys.stderr)
             return 2
-    patches = []
-    for key in sorted(groups):
-        summary = summaries[key]
-        patches.append(
-            build_patch(
-                key[0],
-                quality=summary.quality,
-                benchmarks=summary.benchmarks,
-                catalog_version=args.catalog_version,
-                deployment_class=args.deployment_class,
-                cost_input_per_m=args.cost_input_per_m,
-                cost_output_per_m=args.cost_output_per_m,
-                benchmark_as_of=args.as_of,
-                axes_present=summary.axes_present,
-                quality_raw=summary.quality_raw,
-                benchmarks_raw=summary.benchmarks_raw,
+    calibration_records: list[dict[str, Any]] = []
+    records_text: str | None = None
+    records_fmt: str | None = None
+    if args.records_out is not None:
+        try:
+            calibration_records = build_calibration_records(
+                rows,
+                suite_prefix=args.suite_prefix,
+                quant_label=args.quant_label,
+                captured_at=args.captured_at,
             )
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        record_errors = validate_calibration_records(calibration_records)
+        if record_errors:
+            print(
+                "error: generated CalibrationRecords failed strict validation; nothing written:",
+                file=sys.stderr,
+            )
+            for err in record_errors:
+                print(f"  {err}", file=sys.stderr)
+            return 2
+        if args.records_format is not None:
+            records_fmt = args.records_format
+        elif args.records_out.lower().endswith((".yaml", ".yml")):
+            records_fmt = "yaml"
+        else:
+            records_fmt = "json"
+        records_text = (
+            format_records_yaml(calibration_records)
+            if records_fmt == "yaml"
+            else format_records_json(calibration_records)
         )
-    manifest = build_manifest(patches, catalog_version=args.catalog_version)
-    validate_calibration_patch(manifest)
-    text = format_patch_yaml(manifest) if args.fmt == "yaml" else format_patch_json(manifest)
-    with open(args.output, "w", encoding="utf-8") as fh:
-        fh.write(text)
-    print(f"wrote {len(patches)} calibration patch(es) to {args.output} ({args.fmt})")
+    if args.output is not None:
+        patches = []
+        for key in sorted(groups):
+            summary = summaries[key]
+            patches.append(
+                build_patch(
+                    key[0],
+                    quality=summary.quality,
+                    benchmarks=summary.benchmarks,
+                    catalog_version=args.catalog_version,
+                    deployment_class=args.deployment_class,
+                    cost_input_per_m=args.cost_input_per_m,
+                    cost_output_per_m=args.cost_output_per_m,
+                    benchmark_as_of=args.as_of,
+                    axes_present=summary.axes_present,
+                    quality_raw=summary.quality_raw,
+                    benchmarks_raw=summary.benchmarks_raw,
+                )
+            )
+        manifest = build_manifest(patches, catalog_version=args.catalog_version)
+        validate_calibration_patch(manifest)
+        text = format_patch_yaml(manifest) if args.fmt == "yaml" else format_patch_json(manifest)
+        with open(args.output, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        print(f"wrote {len(patches)} calibration patch(es) to {args.output} ({args.fmt})")
+    if records_text is not None and args.records_out is not None:
+        with open(args.records_out, "w", encoding="utf-8") as fh:
+            fh.write(records_text)
+        print(
+            f"wrote {len(calibration_records)} CalibrationRecord(s) to "
+            f"{args.records_out} ({records_fmt})"
+        )
     return 0
 
 

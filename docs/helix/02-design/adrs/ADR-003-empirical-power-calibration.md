@@ -111,6 +111,49 @@ clash raises only within one model variant × area bucket — while the emitted
 manifest v5 YAML patches keep the strict v5 schema fields only (zero extra
 fields).
 
+### CalibrationRecord export (`easel/fizeau` v0.18.0, item 152)
+
+Alongside the manifest v5 patch document, `fizbench-calibrate` can emit the
+`[]modelcatalog.CalibrationRecord` list consumed by `fizeau` v0.18.0's
+`internal/modelcatalog.ApplyCalibration` (`build_calibration_records` /
+`validate_calibration_records` in `src/fizbench/calibrate.py`, rendered with
+stdlib-only JSON (`allow_nan=False`) and YAML formatters). Each record mirrors
+the Go struct exactly:
+
+- `model_id`: trimmed non-empty group model.
+- `quant_label`: omitted unless a measured quant is present (or an explicit
+  `--quant-label` override); the `group_key` `"default"` placeholder and
+  `"unknown"` never fabricate a label (Go `omitempty`).
+- `quality`: the **unrounded** area pass rate / composite percentage divided by
+  `100.0`, cleanly rounded to 6 decimals, within `[0.0, 1.0]`.
+- `n_graded`: int > 0; areas with no graded items are skipped entirely.
+- `speed_tokens_per_sec`: emitted only when measured from timing plus
+  output-token fields on the input envelopes (server decode split first, then
+  server-reported `decode_tokens_per_sec`, then wall-clock throughput); never
+  fabricated.
+- `suite`: `f"{suite_prefix}/{area}"` per graded area **plus** one
+  `f"{suite_prefix}/composite"` record per calibration group, each suffixed
+  `:think-on`/`:think-off` when the resolved thinking mode is `on`/`off` so
+  both variants never overwrite each other in `ApplyCalibration`'s
+  `(suite, quant_label)` deduplication. Default `suite_prefix = "fizbench"`.
+- `captured_at`: RFC 3339 UTC `Z` timestamp; precedence is explicit
+  `--captured-at`, else the latest valid input-envelope timestamp normalized to
+  UTC, else current UTC time.
+- `method`: always the exact literal `"empirical_calibration"` required by
+  `fizeau` v0.18.0 validation.
+
+CLI flags (all opt-in; behavior without them is unchanged): `--records-out
+<path>` writes the validated record list (JSON or YAML inferred from the
+`.yaml`/`.yml` vs `.json` extension, overridable with `--records-format`)
+and exits `2` when `validate_calibration_records` reports any error;
+`--suite-prefix`, `--quant-label`, and `--captured-at` control naming, the
+quantization label, and the capture timestamp respectively. Validation enforces
+the strict field allowlist, type/range rules (`bool` never counts as a number),
+RFC 3339 timezone-required timestamps, duplicate `(model_id, suite,
+quant_label, captured_at)` conflicts, and zero content-leak keys or sensitive
+substrings. The manifest v5 patch path (`--output`, field allowlists,
+`validate_calibration_patch`) is untouched and stays byte-compatible.
+
 ## Why We Chose This
 
 ### Over routing calibration through `fizeau` agent wrappers
