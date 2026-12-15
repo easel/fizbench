@@ -146,6 +146,25 @@ def _endpoint_host(url: str) -> str:
     return cleaned.lower()
 
 
+# error substrings (lowercased) naming a model-side grading miss rather than
+# an infrastructure fault — item 152 sol S1 / F3. The vendored forge_eval
+# validators and scenario runner surface these as ``error_type`` strings /
+# exception names on rows whose last HTTP round-trip completed with 200.
+_MODEL_SIDE_GRADING_MARKERS: tuple[str, ...] = (
+    "missingexpectedtoolcalls",
+    "finalanswermissing",
+    "maxturnsexceeded",
+    "toolargparseerror",
+    "verificationfailed",
+    "maxiterationserror",
+    "stepenforcementerror",
+    "prerequisiteerror",
+    "workflowcancellederror",
+    "toolexecutionerror",
+    "toolresolutionerror",
+)
+
+
 def _classify_phase2_failure(row: dict[str, Any]) -> tuple[str, str]:
     """Split a failed row into ``(outcome, failure_reason)`` per result-schema.
 
@@ -172,9 +191,34 @@ def _classify_phase2_failure(row: dict[str, Any]) -> tuple[str, str]:
         or "capacity" in err
     ):
         return "failed", "no_slot_or_router_error"
+    # Model-side grading misses on a completed HTTP 200 round-trip (forge
+    # tool-call/final-answer validation, turn limits, arg parse errors): the
+    # request reached the model and review rejected it — never infra "failed"
+    # (item 152 sol S1 / F3). The status==200 catch-all covers any future
+    # validator name; genuine transport failures carry no completed status.
+    if (isinstance(status, int) and status == 200) or any(
+        m in err for m in _MODEL_SIDE_GRADING_MARKERS
+    ):
+        return "rejected", "test_or_ci_failure"
     # Anything else infra-side (timeouts, connection resets, DNS, ...) fails
     # closed onto the generic infra reason.
     return "failed", "other"
+
+
+def _resolved_thinking_style(rows: list[dict[str, Any]], requested: str) -> str:
+    """First row-carried resolved wire style, else the request itself.
+
+    Every real row (:func:`fizbench.runner.run_case` / :func:
+    ``fizbench.areas.forge.run_forge_area``) carries the *resolved* style, so
+    exports and pool/group keys never mask differing wire configurations
+    behind a bare ``auto`` on one area while another logs the concrete style
+    (item 152 sol S1 / F2). Empty/synthetic inputs fall back to ``requested``.
+    """
+    for r in rows:
+        s = r.get("thinking_style")
+        if isinstance(s, str) and s:
+            return s
+    return requested
 
 
 def _phase2_export(
@@ -193,6 +237,10 @@ def _phase2_export(
     """
     scored = [r for r in rows if not longctx.is_skipped_ctx_limit_row(r)]
     ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    # CONTRACT-003 metadata must agree with the native JSON/row telemetry:
+    # record the resolved wire style every row actually carried, not the raw
+    # --thinking-style request (often "auto") — item 152 sol S1 / F2.
+    resolved_style = _resolved_thinking_style(rows, getattr(args, "thinking_style", "auto"))
     run_id = f"{args.name or _endpoint_host(args.url)}-{area}-{ts}"
     csv_rows: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
@@ -257,7 +305,7 @@ def _phase2_export(
                 },
                 "metadata": {
                     "grader_version": __version__,
-                    "thinking_style": getattr(args, "thinking_style", "auto"),
+                    "thinking_style": resolved_style,
                     "think": think,
                     "quant": None,
                     "host": None,
@@ -308,6 +356,20 @@ _PARALLEL_IGNORED_FLAGS: tuple[tuple[str, str], ...] = (
 # budgets and resume checkpoints remain standard-run-only. --profile is NOT
 # listed: it flows through resolve_case_selection -> --questions into the
 # scenario slice before any area dispatch.
+# Sweeps honor --profile too — resolve_case_selection runs before dispatch and
+# the sweep consumes questions / longctx_tier — so it must NOT be listed here
+# (item 152 sol S1 / F4). What sweeps genuinely drop: mid-run budgets, resume
+# checkpoints, and the Phase-2B single-file exports (per-area native JSON +
+# combined summary are what they write instead).
+_SWEEP_IGNORED_FLAGS: tuple[tuple[str, str], ...] = (
+    ("--max-wall-seconds", "max_wall_seconds"),
+    ("--max-cases", "max_cases"),
+    ("--max-total-tokens", "max_total_tokens"),
+    ("--resume", "resume"),
+    ("--results-csv", "results_csv"),
+    ("--results-envelope", "results_envelope"),
+)
+
 _FORGE_IGNORED_FLAGS: tuple[tuple[str, str], ...] = (
     ("--max-wall-seconds", "max_wall_seconds"),
     ("--max-total-tokens", "max_total_tokens"),
@@ -777,9 +839,10 @@ def main() -> int:
         type=Path,
         default=None,
         help=(
-            "Write the run result object to this path: top-level summary "
-            "(area, model, think, pass rate, telemetry totals) plus a "
-            "'rows' array with one entry per case."
+            "Write the run result object to this path (single-area runs only; "
+            "multi-area sweeps write per-area native JSON under --out-dir "
+            "instead): a top-level summary plus a 'rows' array with one entry "
+            "per case."
         ),
     )
     ap.add_argument(
@@ -1042,14 +1105,14 @@ def main() -> int:
             # Long list — refuse to guess; preflight already showed the list.
             print(
                 f"[fizbench] --model default: {len(models)} models exposed at "
-                f"{args.url}/v1/models — sending 'default' as-is. "
+                f"{normalize_base_url(args.url)}/v1/models — sending 'default' as-is. "
                 "Pass --model explicitly to pick one.",
                 file=sys.stderr,
                 flush=True,
             )
         else:
             print(
-                f"[fizbench] --model default: /v1/models at {args.url} "
+                f"[fizbench] --model default: /v1/models at {normalize_base_url(args.url)} "
                 "exposed no models — sending 'default' as-is. "
                 "Most servers will 404 on this; pass --model explicitly.",
                 file=sys.stderr,
@@ -1119,7 +1182,7 @@ def main() -> int:
     if len(args.areas_list) > 1:
         from fizbench._orchestrate import _run_sweep
 
-        _warn_phase2_scope(args, "multi-area sweeps")
+        _warn_phase2_scope(args, "multi-area sweeps", ignored=_SWEEP_IGNORED_FLAGS)
         return _run_sweep(args)
 
     # Single area from here on — alias into args.area so the existing
@@ -1229,6 +1292,10 @@ def main() -> int:
             transport=getattr(args, "forge_transport", "auto"),
             think=think,
             thinking_style=thinking_style,
+            reasoning_effort=getattr(args, "reasoning_effort", "high"),
+            thinking_budget_tokens=getattr(args, "thinking_budget_tokens", None),
+            model_card=getattr(args, "resolved_card", None),
+            server_honors_api_flags=getattr(args, "server_honors_api_flags", False),
             max_cases=args.max_cases,
         )
         for idx, r in enumerate(rows, start=1):
@@ -1522,7 +1589,7 @@ def main() -> int:
             "model": args.model,
             "think": think,
             "stream": effective_stream,
-            "thinking_style": thinking_style,
+            "thinking_style": _resolved_thinking_style(rows, thinking_style),
             "max_tokens": max_tokens,
             "n": len(scored_rows),
             "n_total": len(rows),

@@ -51,8 +51,14 @@ def _fake_props() -> dict[str, Any]:
     }
 
 
-def _stub_area_runners(monkeypatch: pytest.MonkeyPatch, areas_written: list[str]) -> None:
+def _stub_area_runners(
+    monkeypatch: pytest.MonkeyPatch,
+    areas_written: list[str],
+    forge_calls: list[dict[str, Any]] | None = None,
+) -> None:
     """Replace the real area runners with cheap stubs that just emit per-area JSON."""
+    if forge_calls is None:
+        forge_calls = []
 
     def fake_standard(
         area: str,
@@ -105,8 +111,24 @@ def _stub_area_runners(monkeypatch: pytest.MonkeyPatch, areas_written: list[str]
         timeout: int,
         max_tokens: int | None,
         questions: int | None,
+        transport: str = "auto",
+        think: bool | None = None,
+        thinking_style: str = "auto",
+        reasoning_effort: str = "high",
+        thinking_budget_tokens: int | None = None,
+        model_card: dict[str, Any] | None = None,
+        server_honors_api_flags: bool = False,
     ) -> dict[str, Any]:
         areas_written.append("forge")
+        forge_calls.append(
+            {
+                "transport": transport,
+                "think": think,
+                "thinking_style": thinking_style,
+                "reasoning_effort": reasoning_effort,
+                "server_honors_api_flags": server_honors_api_flags,
+            }
+        )
         (out_root / "forge.json").write_text(json.dumps({"area": "forge", "n": 7}))
         return {
             "area": "forge",
@@ -530,3 +552,53 @@ def test_snapshot_longctx_skips_above_props_max_ctx(
     assert lctx["pass_rate"] == 100.0
     assert lctx["max_ctx"] == 32768
     assert lctx["max_ctx_source"] == "props.n_ctx"
+
+
+def test_snapshot_forge_branch_threads_think_parity_kwargs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Snapshot's forge branch honors --think / --no-think / --thinking-style.
+
+    Item 152 sol S1 / F2: before the fix forge_kwargs carried neither think
+    nor thinking_style, so snapshot runs silently ran forge with defaults and
+    its native JSON disagreed with the standard areas' resolved style.
+    """
+    recorded: list[dict[str, Any]] = []
+
+    def fake_forge(**kw: Any) -> dict[str, Any]:
+        recorded.append(kw)
+        return {
+            "area": "forge",
+            "n": 1,
+            "pass": 1,
+            "rate": 100.0,
+            "wall_total": 0.1,
+            "wall_median": 0.1,
+        }
+
+    monkeypatch.setattr(snapshot, "_run_forge_area_to_dir", fake_forge)
+    summary, aborted = snapshot._run_areas(
+        [("forge", None)],
+        out_root=tmp_path,
+        url="http://127.0.0.1:9",
+        model="mock-model",
+        auth_header="",
+        timeout=5,
+        max_tokens=64,
+        think=True,
+        temperature=None,
+        top_p=None,
+        top_k=None,
+        no_fail_fast=False,
+        prompt_thinking_control="auto",
+        server_honors_api_flags=False,
+        thinking_style="openai",
+    )
+    assert not aborted
+    assert len(summary) == 1
+    assert len(recorded) == 1
+    kw = recorded[0]
+    assert kw["think"] is True
+    assert kw["thinking_style"] == "openai"
+    assert kw["server_honors_api_flags"] is False
+    assert kw["questions"] is None

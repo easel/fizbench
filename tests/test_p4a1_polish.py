@@ -12,6 +12,15 @@ Sections
     G. ``_orchestrate._run_forge_area_to_dir`` accepts an explicit ``think``.
     H. Item 2: prose / truncated completions stay ``syntax_error`` — genuine
        model output, not an extraction bug (Phase 4A qwen4-35b-a3b rows).
+    I. Item 152 sol S1 / F3 — grading misses on completed HTTP 200 round-trips
+       export as rejected/test_or_ci_failure; genuine transport failures stay
+       failed/na.
+    J. Item 152 sol S1 / F1 — the Anthropic recorder transmits thinking params
+       (distinct think=True/False kwargs, budget_tokens, off omits) and
+       zero-scenario summaries keep transport/think/thinking_style/wall_seconds.
+    K. Item 152 sol S1 / F2+F4 — thinking parity across single-area CLI and
+       sweeps (--reasoning-effort reaches the wire everywhere; resolved style
+       rides exports); sweep warnings stop claiming --profile is ignored.
 """
 
 from __future__ import annotations
@@ -22,6 +31,7 @@ import io
 import json
 import subprocess
 import sys
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,7 +41,11 @@ from fizbench.calibrate import aggregate_results, load_rows
 from fizbench.cli import (
     _FORGE_IGNORED_FLAGS,
     _PARALLEL_IGNORED_FLAGS,
+    _PHASE2_SCOPE_FLAGS,
+    _SWEEP_IGNORED_FLAGS,
+    _classify_phase2_failure,
     _phase2_export,
+    _resolved_thinking_style,
     _warn_phase2_scope,
 )
 from fizbench.envelope import SCHEMA_VERSION
@@ -175,24 +189,18 @@ def test_forge_cli_exports_csv_and_envelope(mock_openai_server, tmp_path) -> Non
     assert len(rows) == 2
 
     # CSV: canonical 12-field schema with consistent enums. The mock server
-    # never issues tool calls, so every scenario row is expected to fail —
-    # but the invariant checks below hold for either verdict.
+    # answers HTTP 200 with plain prose and never issues tool calls, so every
+    # scenario row is a model-side grading miss on a completed round-trip —
+    # rejected at review, never an infra failure (item 152 sol S1 / F3).
     with csv_path.open(newline="") as fh:
         csv_rows = list(csv.DictReader(fh))
     assert len(csv_rows) == len(rows)
     for row in csv_rows:
-        outcome = row["outcome"]
-        afry = row["accepted_at_first_review"]
         assert row["job_kind"] == "work"
         assert row["review_rounds"] == "0"
-        assert outcome in {"accepted", "rejected", "abandoned", "failed"}
-        if outcome == "accepted":
-            assert afry == "yes"
-        elif outcome == "failed":
-            assert afry == "na"  # R1: infra failure never reached review
-        else:
-            assert outcome == "rejected"
-            assert afry == "no"
+        assert row["outcome"] == "rejected"
+        assert row["accepted_at_first_review"] == "no"
+        assert row["failure_reason"] == "test_or_ci_failure"
 
     # Envelope: CONTRACT-003 §2 records that calibrate can ingest directly.
     envelope = json.loads(env_path.read_text())
@@ -274,7 +282,7 @@ def test_warn_phase2_scope_default_set_is_the_full_flag_list() -> None:
         results_csv=Path("a.csv"),
         results_envelope=Path("a.json"),
     )
-    msg = _capture_warning(ns, "multi-area sweeps")
+    msg = _capture_warning(ns, "agent_recorded", ignored=_PHASE2_SCOPE_FLAGS)
     for flag in (
         "--profile",
         "--max-wall-seconds",
@@ -285,6 +293,33 @@ def test_warn_phase2_scope_default_set_is_the_full_flag_list() -> None:
         "--results-envelope",
     ):
         assert flag in msg
+
+
+def test_warn_phase2_scope_sweep_does_not_claim_profile_ignored() -> None:
+    # Item 152 sol S1 / F4: --profile resolves BEFORE dispatch (the sweep
+    # consumes questions / longctx_tier), so the sweep warning must not list
+    # it as ignored — only budgets, resume checkpoints and the single-file
+    # Phase-2B exports genuinely drop on that path.
+    ns = SimpleNamespace(
+        profile="quick",
+        max_wall_seconds=5,
+        max_cases=2,
+        max_total_tokens=9,
+        resume="ckpt.jsonl",
+        results_csv=Path("a.csv"),
+        results_envelope=Path("a.json"),
+    )
+    msg = _capture_warning(ns, "multi-area sweeps", ignored=_SWEEP_IGNORED_FLAGS)
+    for flag in (
+        "--max-wall-seconds",
+        "--max-cases",
+        "--max-total-tokens",
+        "--resume",
+        "--results-csv",
+        "--results-envelope",
+    ):
+        assert flag in msg
+    assert "--profile" not in msg
 
 
 def test_warn_phase2_scope_forge_lists_only_budget_and_resume() -> None:
@@ -457,3 +492,312 @@ def test_code_exec_real_solution_still_parses_and_passes() -> None:
     assert res["status"] == "passed"
     assert res["pass"] is True
     assert res["format_pass"] is True
+
+
+# ---------------------------------------------------------------------------
+# I. Item 152 sol S1 / F3 — grading misses vs infrastructure failures
+# ---------------------------------------------------------------------------
+
+
+def test_classify_phase2_failure_splits_grading_misses_from_infra() -> None:
+    # Model-side grading misses on completed HTTP 200 round-trips -> rejected
+    # (the row reached review and review failed it), never infra "failed".
+    for err, status in [
+        ("MissingExpectedToolCalls: ['get_weather']", 200),
+        ("FinalAnswerMissingTicketId: no TICKET- id found", 200),
+        ("MaxTurnsExceeded: 6 turns without a final answer", 200),
+        ("ToolArgParseError: invalid JSON arguments", 200),
+        ("VerificationFailed: expected tool 'ping' never called", 200),
+    ]:
+        assert _classify_phase2_failure({"error": err, "http_status": status}) == (
+            "rejected",
+            "test_or_ci_failure",
+        ), err
+
+    # Grading-marker strings stay model-side even when no status was recorded.
+    assert _classify_phase2_failure(
+        {"error": "MaxTurnsExceeded: 6 turns", "http_status": None}
+    ) == ("rejected", "test_or_ci_failure")
+
+    # Genuine infrastructure failures stay failed/na with mapped reasons.
+    assert _classify_phase2_failure(
+        {"error": "TimeoutError: The read operation timed out", "http_status": None}
+    ) == ("failed", "other")
+    assert _classify_phase2_failure(
+        {"error": "ConnectionRefusedError: [Errno 61] Connection refused", "http_status": None}
+    ) == ("failed", "other")
+    assert _classify_phase2_failure(
+        {"error": "ContextBudgetExceeded: prompt too long", "http_status": 200}
+    ) == ("failed", "context_out")
+    assert _classify_phase2_failure(
+        {"error": "BackendError: 502 bad gateway", "http_status": 502}
+    ) == ("failed", "no_slot_or_router_error")
+    assert _classify_phase2_failure({"error": "rate limit exceeded", "http_status": 429}) == (
+        "failed",
+        "no_slot_or_router_error",
+    )
+
+
+def test_phase2_export_transport_timeout_failures_stay_failed_na(tmp_path) -> None:
+    """Companion export-level pin: transport/timeout rows keep failed + na."""
+    args = SimpleNamespace(
+        name=None,
+        url="http://host:18440",
+        model="mock-model",
+        results_csv=tmp_path / "r.csv",
+        results_envelope=None,
+        thinking_style="auto",
+    )
+    rows = [
+        # Never completed an HTTP round-trip -> infra failure; review never saw it.
+        {
+            "pass": False,
+            "error": "TimeoutError: The read operation timed out",
+            "wall_seconds": 1.0,
+        },
+        {
+            "pass": False,
+            "error": "URLError: <urlopen error connection refused>",
+            "wall_seconds": 1.0,
+        },
+        # Completed 200 but graded wrong -> model-side rejection at review.
+        {
+            "pass": False,
+            "error": "MissingExpectedToolCalls: ['lookup_ticket']",
+            "http_status": 200,
+            "wall_seconds": 1.0,
+        },
+    ]
+    _phase2_export(args, area="forge", rows=rows, think=False)
+    with (tmp_path / "r.csv").open(newline="") as fh:
+        csv_rows = list(csv.DictReader(fh))
+    assert [
+        (r["outcome"], r["accepted_at_first_review"], r["failure_reason"]) for r in csv_rows
+    ] == [
+        ("failed", "na", "other"),
+        ("failed", "na", "other"),
+        ("rejected", "no", "test_or_ci_failure"),
+    ]
+
+
+def test_resolved_thinking_style_helper_prefers_row_carried_value() -> None:
+    # Item 152 sol S1 / F2: exports record the resolved wire style every row
+    # actually carried, not the raw --thinking-style request (often "auto").
+    assert (
+        _resolved_thinking_style([{"thinking_style": "qwen"}, {"thinking_style": "openai"}], "auto")
+        == "qwen"
+    )
+    assert _resolved_thinking_style([], "auto") == "auto"
+    assert _resolved_thinking_style([{"thinking_style": ""}, {}], "openai") == "openai"
+
+
+def test_phase2_export_metadata_records_resolved_style(tmp_path) -> None:
+    args = SimpleNamespace(
+        name=None,
+        url="http://host:18440",
+        model="mock-model",
+        results_csv=None,
+        results_envelope=tmp_path / "r.envelope.json",
+        thinking_style="auto",
+    )
+    rows = [{"pass": True, "wall_seconds": 1.0, "thinking_style": "qwen"}]
+    _phase2_export(args, area="smoke", rows=rows, think=True)
+    envelope = json.loads((tmp_path / "r.envelope.json").read_text())
+    assert envelope["records"][0]["metadata"]["thinking_style"] == "qwen"
+
+
+# ---------------------------------------------------------------------------
+# J. Item 152 sol S1 / F1 — Anthropic recorder transmits thinking params
+# ---------------------------------------------------------------------------
+
+
+def test_forge_anthropic_recorder_sends_thinking_params(monkeypatch) -> None:
+    """SDK-double pin: think=True/False produce distinct ``thinking`` kwargs,
+    budget_tokens rides when set, ``off`` omits the parameter entirely, and a
+    zero-scenario filter still emits transport/think/thinking_style/wall_seconds.
+    """
+    captured: list[dict] = []
+
+    class FakeAPIError(Exception):
+        def __init__(self, message: str, response=None, body=None) -> None:
+            super().__init__(message)
+            self.status_code = getattr(response, "status_code", 0) if response else 0
+
+    class FakeResponse:
+        def __init__(self) -> None:
+            self.usage = types.SimpleNamespace(
+                input_tokens=3,
+                output_tokens=2,
+                cache_read_input_tokens=0,
+                reasoning_tokens=0,
+            )
+            self.content = [types.SimpleNamespace(type="text", text="ok")]
+            self.stop_reason = "end_turn"
+
+    async def fake_create(**kwargs):
+        captured.append(kwargs)
+        return FakeResponse()
+
+    class FakeAnthropicClient:
+        def __init__(self, api_key, base_url, model, max_tokens, timeout):
+            self._client = types.SimpleNamespace(messages=types.SimpleNamespace(create=fake_create))
+
+        def _build_kwargs(self, messages, tools, passthrough, inbound_anthropic_body):
+            return {"model": "claude-test", "messages": messages, "max_tokens": 64}
+
+    class FakeTextResponse:
+        def __init__(self, content: str) -> None:
+            self.content = content
+
+    class FakeToolCall:
+        pass
+
+    class FakeBackendError(Exception):
+        pass
+
+    class FakeRunResult:
+        error_type = None
+
+    class FakeEvalConfig:
+        pass
+
+    class FakeScenario:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.tags = ["t"]
+
+    async def fake_run_scenario(client, sc, cfg):
+        await client.send([{"role": "user", "content": sc.name}])
+        return FakeRunResult()
+
+    fake_anthropic = types.ModuleType("anthropic")
+    fake_anthropic.APIError = FakeAPIError  # type: ignore[attr-defined]
+    fake_forge_clients = types.ModuleType("forge_eval._forge.clients.anthropic")
+    fake_forge_clients.AnthropicClient = FakeAnthropicClient  # type: ignore[attr-defined]
+    fake_forge_workflow = types.ModuleType("forge_eval._forge.core.workflow")
+    fake_forge_workflow.TextResponse = FakeTextResponse  # type: ignore[attr-defined]
+    fake_forge_workflow.ToolCall = FakeToolCall  # type: ignore[attr-defined]
+    fake_forge_errors = types.ModuleType("forge_eval._forge.errors")
+    fake_forge_errors.BackendError = FakeBackendError  # type: ignore[attr-defined]
+    fake_eval_runner = types.ModuleType("forge_eval.eval_runner")
+    fake_eval_runner.ALL_SCENARIOS = [FakeScenario("sc_one")]  # type: ignore[attr-defined]
+    fake_eval_runner.EvalConfig = FakeEvalConfig  # type: ignore[attr-defined]
+    fake_eval_runner.RunResult = FakeRunResult  # type: ignore[attr-defined]
+    fake_eval_runner.run_scenario = fake_run_scenario  # type: ignore[attr-defined]
+
+    for mod_name, mod_obj in (
+        ("anthropic", fake_anthropic),
+        ("forge_eval", types.ModuleType("forge_eval")),
+        ("forge_eval._forge", types.ModuleType("forge_eval._forge")),
+        ("forge_eval._forge.clients", types.ModuleType("forge_eval._forge.clients")),
+        ("forge_eval._forge.clients.anthropic", fake_forge_clients),
+        ("forge_eval._forge.core", types.ModuleType("forge_eval._forge.core")),
+        ("forge_eval._forge.core.workflow", fake_forge_workflow),
+        ("forge_eval._forge.errors", fake_forge_errors),
+        ("forge_eval.eval_runner", fake_eval_runner),
+    ):
+        monkeypatch.setitem(sys.modules, mod_name, mod_obj)
+
+    common = dict(
+        url="https://api.anthropic.com",
+        model="claude-test",
+        max_tokens=64,
+        timeout_s=10,
+        auth_header="",
+        transport="anthropic",
+    )
+
+    # think=True -> enabled block; think=False -> disabled block (distinct wire).
+    captured.clear()
+    _rows_on, summary_on = run_forge_area(**common, think=True, max_cases=1)
+    assert summary_on["n_pass"] == 1
+    assert captured[-1]["thinking"] == {"type": "enabled"}
+
+    captured.clear()
+    run_forge_area(**common, think=False, max_cases=1)
+    assert captured[-1]["thinking"] == {"type": "disabled"}
+
+    # --thinking-budget-tokens rides inside the enabled block.
+    captured.clear()
+    run_forge_area(**common, think=True, thinking_budget_tokens=512, max_cases=1)
+    assert captured[-1]["thinking"] == {"type": "enabled", "budget_tokens": 512}
+
+    # Resolved "off" omits every thinking parameter.
+    captured.clear()
+    run_forge_area(**common, think=True, thinking_style="off", max_cases=1)
+    assert captured
+    assert all("thinking" not in kw for kw in captured)
+
+    # Zero-scenario filter still emits the full summary contract.
+    _rows_empty, empty_summary = run_forge_area(
+        **common, think=True, names=["no-such-scenario"], max_cases=1
+    )
+    assert empty_summary["n_scenarios"] == 0
+    assert empty_summary["transport"] == "anthropic"
+    assert empty_summary["think"] is True
+    assert empty_summary["thinking_style"] == "anthropic"
+    assert empty_summary["wall_seconds"] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# K. Item 152 sol S1 / F2 — thinking parity across CLI paths (e2e)
+# ---------------------------------------------------------------------------
+
+
+def test_cli_single_area_forge_threads_reasoning_effort(mock_openai_server) -> None:
+    url, captured, _set_response = mock_openai_server
+    proc = _run_cli(
+        "--area",
+        "forge",
+        "--url",
+        url,
+        "--model",
+        "mock-model",
+        "--timeout",
+        "15",
+        "--max-cases",
+        "1",
+        "--think",
+        "--thinking-style",
+        "openai",
+        "--reasoning-effort",
+        "medium",
+    )
+    assert proc.returncode in (0, 1), proc.stderr
+    posts = [rec for rec in captured if rec["path"] == "/v1/chat/completions"]
+    assert posts
+    # Pre-fix the forge stdlib path dropped --reasoning-effort and always sent
+    # the apply_thinking_style default ("high"); now it must ride the wire.
+    assert all(rec["body"].get("reasoning_effort") == "medium" for rec in posts)
+
+
+def test_cli_sweep_forge_entry_threads_reasoning_effort(mock_openai_server, tmp_path) -> None:
+    url, captured, _set_response = mock_openai_server
+    out_dir = tmp_path / "sweep"
+    proc = _run_cli(
+        "--areas",
+        "smoke,forge",
+        "--url",
+        url,
+        "--model",
+        "mock-model",
+        "--timeout",
+        "15",
+        "--questions",
+        "2",
+        "--think",
+        "--thinking-style",
+        "openai",
+        "--reasoning-effort",
+        "medium",
+        "--out-dir",
+        str(out_dir),
+    )
+    assert proc.returncode in (0, 1), proc.stderr
+    assert "=== area=forge" in proc.stdout
+    assert list(out_dir.rglob("forge.json")), "sweep must write the forge native JSON"
+    posts = [rec for rec in captured if rec["path"] == "/v1/chat/completions"]
+    assert posts
+    # Both areas' wire traffic carries the explicit effort: the sweep entry
+    # threads it into run_forge_area exactly like single-area dispatch.
+    assert all(rec["body"].get("reasoning_effort") == "medium" for rec in posts)

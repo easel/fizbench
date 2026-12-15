@@ -221,6 +221,13 @@ def _run_areas(
                 "timeout": timeout,
                 "max_tokens": max_tokens,
                 "questions": n_cap,
+                # Forge must honor the same --think / --no-think /
+                # --thinking-style contract as the standard areas so native
+                # JSON + rows stay consistent across snapshot levels
+                # (item 152 sol S1 / F2).
+                "think": think,
+                "thinking_style": thinking_style,
+                "server_honors_api_flags": server_honors_api_flags,
             }
             if forge_transport != "auto":
                 forge_kwargs["transport"] = forge_transport

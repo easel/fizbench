@@ -423,14 +423,19 @@ def _openai_post_chat(
     auth_header: str,
     think: bool = False,
     thinking_style: str | None = None,
+    reasoning_effort: str = "high",
+    thinking_budget_tokens: int | None = None,
 ) -> tuple[dict[str, Any], int, float]:
     """POST one OpenAI ``/v1/chat/completions`` turn via stdlib urllib.
 
     ``thinking_style`` carries the *resolved* wire style (``openai``,
     ``anthropic``, ``qwen``, or ``off``); when given, the single
     provider-appropriate thinking parameter is attached exactly like
-    :func:`fizbench.runner.run_case` does, so explicit ``--think`` /
-    ``--no-think`` behaves identically across areas (item 152 P4A-1).
+    :func:`fizbench.runner.run_case` does — including ``reasoning_effort`` /
+    ``thinking_budget_tokens`` so ``--reasoning-effort`` / ``--thinking-budget-tokens``
+    reach the wire on every transport (item 152 sol S1 / F2) — so explicit
+    ``--think`` / ``--no-think`` behaves identically across areas
+    (item 152 P4A-1).
     """
     body: dict[str, Any] = {
         "model": model,
@@ -442,7 +447,13 @@ def _openai_post_chat(
         body["tools"] = tools
         body["tool_choice"] = "auto"
     if thinking_style:
-        apply_thinking_style(body, style=thinking_style, think=think)
+        apply_thinking_style(
+            body,
+            style=thinking_style,
+            think=think,
+            reasoning_effort=reasoning_effort,
+            thinking_budget_tokens=thinking_budget_tokens,
+        )
 
     headers = {"Content-Type": "application/json"}
     if auth_header:
@@ -555,6 +566,8 @@ def _run_stdlib_openai_forge(
     questions: int | None = None,
     think: bool = False,
     thinking_style: str | None = None,
+    reasoning_effort: str = "high",
+    thinking_budget_tokens: int | None = None,
     max_cases: int | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Run built-in multi-turn OpenAI tool-calling scenarios using stdlib only."""
@@ -630,6 +643,8 @@ def _run_stdlib_openai_forge(
                     auth_header=auth_header,
                     think=think,
                     thinking_style=thinking_style,
+                    reasoning_effort=reasoning_effort,
+                    thinking_budget_tokens=thinking_budget_tokens,
                 )
             except _OpenAIHTTPError as exc:
                 record["wall_s"] = exc.wall_s
@@ -1092,6 +1107,10 @@ def run_forge_area(
     transport: str = "auto",
     think: bool = False,
     thinking_style: str = "auto",
+    reasoning_effort: str = "high",
+    thinking_budget_tokens: int | None = None,
+    model_card: dict[str, Any] | None = None,
+    server_honors_api_flags: bool = False,
     max_cases: int | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Run forge tool-calling scenarios via OpenAI or Anthropic transport.
@@ -1105,12 +1124,21 @@ def run_forge_area(
     ``think`` / ``thinking_style`` mirror the standard areas' ``--think`` /
     ``--no-think`` / ``--thinking-style`` contract (item 152 P4A-1): the style
     resolves once here and the resolved values ride along in every summary and
-    row so native JSON / CSV / envelope exports stay consistent. ``max_cases``
+    row so native JSON / CSV / envelope exports stay consistent. The card /
+    capability inputs below feed that same resolution so a sweep entry matches
+    the single-area CLI byte-for-byte (item 152 sol S1 / F2). ``max_cases``
     caps the scenario count deterministically (leading slice, matching
     BudgetTracker's stop-before-next-case semantics on a sequential runner).
     """
     resolved_transport = _resolve_forge_transport(url, transport)
-    resolved_style = resolve_thinking_style(thinking_style, url=url, model_id=model)
+    resolved_style = resolve_thinking_style(
+        thinking_style,
+        url=url,
+        model_id=model,
+        card=model_card,
+        thinking_budget_tokens=thinking_budget_tokens,
+        server_honors_api_flags=server_honors_api_flags,
+    )
     if resolved_transport == "openai":
         try:
             from forge_eval._forge.clients.base import (  # type: ignore[import-not-found]
@@ -1140,6 +1168,8 @@ def run_forge_area(
                 questions=questions,
                 think=bool(think),
                 thinking_style=resolved_style,
+                reasoning_effort=reasoning_effort,
+                thinking_budget_tokens=thinking_budget_tokens,
                 max_cases=max_cases,
             )
 
@@ -1200,6 +1230,8 @@ def run_forge_area(
                         auth_header=auth_header,
                         think=think,
                         thinking_style=resolved_style,
+                        reasoning_effort=reasoning_effort,
+                        thinking_budget_tokens=thinking_budget_tokens,
                     )
                 except _OpenAIHTTPError as exc:
                     record["wall_s"] = exc.wall_s
@@ -1381,12 +1413,50 @@ def run_forge_area(
     class _RecordingAnthropicClient(AnthropicClient):  # type: ignore[misc, valid-type]
         """AnthropicClient that records every send() into iteration_log."""
 
-        def __init__(self, *a: Any, **kw: Any) -> None:
+        def __init__(
+            self,
+            *a: Any,
+            think: bool = False,
+            thinking_style: str = "off",
+            reasoning_effort: str = "high",
+            thinking_budget_tokens: int | None = None,
+            **kw: Any,
+        ) -> None:
             super().__init__(*a, **kw)
             self.iteration_log: list[dict[str, Any]] = []
+            # Thinking controls resolved by run_forge_area. The vendored
+            # AnthropicClient never sends any of them, so this recording
+            # subclass owns the wire shape (item 152 sol S1 / F1):
+            # ``think=True``/``False`` must produce distinct ``thinking``
+            # kwargs, ``off`` must omit the parameter entirely, and
+            # ``--thinking-budget-tokens`` must ride budget_tokens. There is
+            # no Anthropic Messages equivalent for ``reasoning_effort``; it is
+            # accepted for symmetry with the OpenAI paths only.
+            self._think = bool(think)
+            self._thinking_style = thinking_style
+            self._reasoning_effort = reasoning_effort
+            self._thinking_budget_tokens = thinking_budget_tokens
 
         def reset_log(self) -> None:
             self.iteration_log.clear()
+
+        def _build_kwargs(  # type: ignore[override]
+            self,
+            messages: list[dict[str, Any]],
+            tools: Any = None,
+            passthrough: dict[str, Any] | None = None,
+            inbound_anthropic_body: dict[str, Any] | None = None,
+        ) -> dict[str, Any]:
+            kwargs = super()._build_kwargs(messages, tools, passthrough, inbound_anthropic_body)
+            # Mirrors _thinking.apply_thinking_style(style="anthropic"):
+            # ``enabled``/``disabled`` blocks, budget_tokens only when thinking
+            # is enabled, nothing at all under the ``off`` style.
+            if self._thinking_style != "off":
+                block: dict[str, Any] = {"type": "enabled" if self._think else "disabled"}
+                if self._think and self._thinking_budget_tokens is not None:
+                    block["budget_tokens"] = int(self._thinking_budget_tokens)
+                kwargs["thinking"] = block
+            return kwargs
 
         async def send(  # type: ignore[override]
             self,
@@ -1555,7 +1625,15 @@ def run_forge_area(
         scenarios = scenarios[:max_cases]
 
     if not scenarios:
-        return [], {"n_scenarios": 0, "n_pass": 0, "pass_rate": 0.0}
+        return [], {
+            "n_scenarios": 0,
+            "n_pass": 0,
+            "pass_rate": 0.0,
+            "transport": "anthropic",
+            "think": bool(think),
+            "thinking_style": resolved_style,
+            "wall_seconds": 0.0,
+        }
 
     rows: list[dict[str, Any]] = []
     n_pass = 0
@@ -1572,6 +1650,10 @@ def run_forge_area(
             model=model,
             max_tokens=max_tokens,
             timeout=timeout_s,
+            think=bool(think),
+            thinking_style=resolved_style,
+            reasoning_effort=reasoning_effort,
+            thinking_budget_tokens=thinking_budget_tokens,
         )
 
     for sc in scenarios:

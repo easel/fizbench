@@ -51,12 +51,23 @@ def _run_forge_area_to_dir(
     questions: int | None,
     transport: str = "auto",
     think: bool | None = None,
+    thinking_style: str = "auto",
+    reasoning_effort: str = "high",
+    thinking_budget_tokens: int | None = None,
+    model_card: dict[str, Any] | None = None,
+    server_honors_api_flags: bool = False,
 ) -> dict[str, Any] | None:
     """Drive the forge area + write ``<out_root>/forge.json``.
 
     Returns the per-area summary row (the dict appended to
     ``summary_areas``) or ``None`` if the forge runner raised
     ``SystemExit`` (e.g. ``transport="anthropic"`` without SDK).
+
+    The thinking-parity inputs (``thinking_style`` / ``reasoning_effort`` /
+    ``thinking_budget_tokens`` / ``model_card`` / ``server_honors_api_flags``)
+    thread straight into :func:`run_forge_area` so a sweep entry resolves and
+    wires thinking identically to the single-area CLI path (item 152 sol S1 /
+    F2).
     """
     from fizbench.areas.forge import run_forge_area
 
@@ -66,7 +77,7 @@ def _run_forge_area_to_dir(
     chosen_think = think if think is not None else False
     print(
         f"\n[fizbench] === area=forge max_tokens={max_tokens_forge} "
-        f"transport={transport} think={chosen_think} ===",
+        f"transport={transport} think={chosen_think} thinking_style={thinking_style} ===",
         flush=True,
     )
     try:
@@ -79,6 +90,11 @@ def _run_forge_area_to_dir(
             questions=questions,
             transport=transport,
             think=chosen_think,
+            thinking_style=thinking_style,
+            reasoning_effort=reasoning_effort,
+            thinking_budget_tokens=thinking_budget_tokens,
+            model_card=model_card,
+            server_honors_api_flags=server_honors_api_flags,
         )
     except SystemExit as exc:
         print(f"[fizbench] forge: {exc}", file=sys.stderr, flush=True)
@@ -516,6 +532,11 @@ def _run_sweep(args) -> int:
                 questions=args.questions,
                 transport=getattr(args, "forge_transport", "auto"),
                 think=args.think,
+                thinking_style=getattr(args, "thinking_style", "auto"),
+                reasoning_effort=getattr(args, "reasoning_effort", "high"),
+                thinking_budget_tokens=getattr(args, "thinking_budget_tokens", None),
+                model_card=getattr(args, "resolved_card", None),
+                server_honors_api_flags=getattr(args, "server_honors_api_flags", False),
             )
             if row is not None:
                 summary_areas.append(row)

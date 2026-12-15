@@ -15,8 +15,11 @@ on one shape:
 * strip exactly ONE trailing ``/v1`` path segment — never lookalikes such
   as ``/v1beta``, ``/v11``, or ``/v2``.
 
-After normalization callers may safely append ``/v1/...`` themselves. The
-function is idempotent: normalizing an already-normalized URL is a no-op.
+After normalization callers may safely append ``/v1/...`` themselves. Each
+call strips at most ONE terminal ``/v1`` segment, so normalization is not
+iterated safely: ``http://host/v1/v1`` becomes ``http://host/v1`` after one
+call and ``http://host`` after two. Normalize each raw URL exactly once;
+re-normalizing an already-normalized URL (no trailing ``/v1``) is a no-op.
 """
 
 from __future__ import annotations
