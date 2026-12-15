@@ -280,6 +280,7 @@ async def run_inference(
                 MessageRole.ASSISTANT,
                 response.content,
                 MessageMeta(MessageType.TEXT_RESPONSE, step_index=step_index),
+                thinking_blocks=response.thinking_blocks,
             )
             messages.append(msg)
             new_messages.append(msg)
@@ -305,11 +306,13 @@ async def run_inference(
                 messages.append(reasoning_msg)
                 new_messages.append(reasoning_msg)
             tc_infos, tool_call_counter = _build_tool_call_infos(tool_calls, tool_call_counter)
+            turn_thinking = tool_calls[0].thinking_blocks if tool_calls else None
             tc_msg = Message(
                 MessageRole.ASSISTANT,
                 "",
                 MessageMeta(MessageType.TOOL_CALL, step_index=step_index),
                 tool_calls=tc_infos,
+                thinking_blocks=turn_thinking,
             )
             messages.append(tc_msg)
             new_messages.append(tc_msg)

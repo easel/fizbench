@@ -229,11 +229,13 @@ class WorkflowRunner:
                         MessageMeta(MessageType.REASONING, step_index=iteration),
                     ))
                 tc_infos, tool_call_counter = _build_tool_call_infos(tool_calls, tool_call_counter)
+                turn_thinking = tool_calls[0].thinking_blocks if tool_calls else None
                 _emit(Message(
                     MessageRole.ASSISTANT,
                     "",
                     MessageMeta(MessageType.TOOL_CALL, step_index=iteration),
                     tool_calls=tc_infos,
+                    thinking_blocks=turn_thinking,
                 ))
                 nudge = step_check.nudge
                 nudge_type = _NUDGE_KIND_TO_TYPE[nudge.kind]
@@ -274,11 +276,13 @@ class WorkflowRunner:
                         MessageMeta(MessageType.REASONING, step_index=iteration),
                     ))
                 tc_infos, tool_call_counter = _build_tool_call_infos(tool_calls, tool_call_counter)
+                turn_thinking = tool_calls[0].thinking_blocks if tool_calls else None
                 _emit(Message(
                     MessageRole.ASSISTANT,
                     "",
                     MessageMeta(MessageType.TOOL_CALL, step_index=iteration),
                     tool_calls=tc_infos,
+                    thinking_blocks=turn_thinking,
                 ))
                 nudge = prereq_check.nudge
                 nudge_type = _NUDGE_KIND_TO_TYPE[nudge.kind]

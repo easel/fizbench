@@ -1570,6 +1570,10 @@ _THINKING_B = [
     {"type": "thinking", "thinking": "tool-turn-b", "signature": "sig_b"},
     {"type": "redacted_thinking", "data": "opaque_b"},
 ]
+_THINKING_RECOVERY = [
+    {"type": "thinking", "thinking": "rejected-recovery", "signature": "sig_r"},
+    {"type": "redacted_thinking", "data": "opaque_r"},
+]
 
 
 def _anthropic_ns_blocks(specs: list[dict[str, Any]]) -> list[types.SimpleNamespace]:
@@ -1642,6 +1646,30 @@ def _install_capture_anthropic_sdk(monkeypatch: pytest.MonkeyPatch) -> dict[str,
     except ImportError:
         pass
     return holder
+
+
+def _assert_recovery_turn_replays_signed_thinking(
+    messages: list[dict[str, Any]],
+    tool_id: str,
+    expected_thinking: list[dict[str, Any]],
+) -> None:
+    """Rejected assistant tool turn must replay provider ID and exact thinking blocks."""
+    tool_turns = _assistant_tool_payload_turns(messages)
+    rejected_turn = next(
+        turn
+        for turn in tool_turns
+        if any(isinstance(b, dict) and b.get("id") == tool_id for b in turn)
+    )
+    replayed = [b for b in rejected_turn if b.get("type") in ("thinking", "redacted_thinking")]
+    assert replayed[: len(expected_thinking)] == expected_thinking
+    tool_result_ids = [
+        block.get("tool_use_id")
+        for msg in messages
+        if msg.get("role") == "user" and isinstance(msg.get("content"), list)
+        for block in msg["content"]
+        if isinstance(block, dict) and block.get("type") == "tool_result"
+    ]
+    assert tool_id in tool_result_ids
 
 
 def _assistant_tool_payload_turns(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -1790,6 +1818,107 @@ def test_sequential_3step_anthropic_thinking_replay_e2e(
             any(b.get("id") == "toolu_fetch" for b in turn if isinstance(b, dict))
             for turn in tool_turns
         )
+
+
+def _run_sequential_3step_recovery_scenario(
+    monkeypatch: pytest.MonkeyPatch,
+    responses: list,
+    *,
+    prereq_on_analyze: bool = False,
+) -> dict[str, Any]:
+    pytest.importorskip("pydantic")
+    if prereq_on_analyze:
+        from forge_eval.scenarios import _plumbing  # type: ignore[import-not-found]
+
+        monkeypatch.setattr(
+            _plumbing._sequential_3step_tools["analyze_sales"],
+            "prerequisites",
+            ["fetch_sales_data"],
+        )
+    holder = _install_capture_anthropic_sdk(monkeypatch)
+    holder["responses"] = responses
+    run_forge_area(
+        url="https://api.anthropic.com",
+        model="claude-test",
+        max_tokens=4096,
+        timeout_s=30,
+        auth_header="",
+        transport="anthropic",
+        names=["sequential_3step"],
+        max_cases=1,
+        think=True,
+    )
+    return holder
+
+
+def _three_step_completion_after_recovery() -> list:
+    return [
+        lambda: _anthropic_tool_response(
+            "toolu_fetch", "fetch_sales_data", {"quarter": 4, "year": 2024}
+        ),
+        lambda: _anthropic_tool_response("toolu_analyze", "analyze_sales", {}),
+        lambda: _anthropic_tool_response("toolu_report", "report", {"findings": _FINDINGS_OK}),
+    ]
+
+
+def test_sequential_3step_premature_terminal_replays_signed_thinking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Step enforcement on early ``report`` preserves provider ID + signed thinking."""
+    responses = [
+        lambda: _anthropic_tool_response(
+            "toolu_report_early",
+            "report",
+            {"findings": "premature"},
+            thinking=_THINKING_RECOVERY,
+        ),
+        *_three_step_completion_after_recovery(),
+    ]
+    holder = _run_sequential_3step_recovery_scenario(monkeypatch, responses)
+    assert holder["calls"] >= 2
+    _assert_recovery_turn_replays_signed_thinking(
+        holder["captured"][1], "toolu_report_early", _THINKING_RECOVERY
+    )
+
+
+def test_sequential_3step_unknown_tool_replays_signed_thinking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unknown-tool retry preserves provider ID + signed thinking on the rejected turn."""
+    responses = [
+        lambda: _anthropic_tool_response(
+            "toolu_unknown",
+            "not_a_real_tool",
+            {},
+            thinking=_THINKING_RECOVERY,
+        ),
+        *_three_step_completion_after_recovery(),
+    ]
+    holder = _run_sequential_3step_recovery_scenario(monkeypatch, responses)
+    assert holder["calls"] >= 2
+    _assert_recovery_turn_replays_signed_thinking(
+        holder["captured"][1], "toolu_unknown", _THINKING_RECOVERY
+    )
+
+
+def test_sequential_3step_prerequisite_recovery_replays_signed_thinking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prerequisite enforcement preserves provider ID + signed thinking on the rejected turn."""
+    responses = [
+        lambda: _anthropic_tool_response(
+            "toolu_analyze_early",
+            "analyze_sales",
+            {},
+            thinking=_THINKING_RECOVERY,
+        ),
+        *_three_step_completion_after_recovery(),
+    ]
+    holder = _run_sequential_3step_recovery_scenario(monkeypatch, responses, prereq_on_analyze=True)
+    assert holder["calls"] >= 2
+    _assert_recovery_turn_replays_signed_thinking(
+        holder["captured"][1], "toolu_analyze_early", _THINKING_RECOVERY
+    )
 
 
 def test_forge_producer_http_501_context_body_exports_no_slot(tmp_path) -> None:
