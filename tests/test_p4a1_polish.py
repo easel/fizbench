@@ -555,7 +555,7 @@ def test_classify_phase2_failure_splits_grading_misses_from_infra() -> None:
     # Genuine infrastructure failures stay failed/na with mapped reasons.
     assert _classify_phase2_failure(
         {"error": "TimeoutError: The read operation timed out", "http_status": None}
-    ) == ("failed", "timeout")
+    ) == ("failed", "other")
     assert _classify_phase2_failure(
         {"error": "ConnectionRefusedError: [Errno 61] Connection refused", "http_status": None}
     ) == ("failed", "other")
@@ -567,7 +567,7 @@ def test_classify_phase2_failure_splits_grading_misses_from_infra() -> None:
     ) == ("failed", "no_slot_or_router_error")
     assert _classify_phase2_failure({"error": "rate limit exceeded", "http_status": 429}) == (
         "failed",
-        "rate_limit",
+        "no_slot_or_router_error",
     )
 
 
@@ -607,7 +607,7 @@ def test_phase2_export_transport_timeout_failures_stay_failed_na(tmp_path) -> No
     assert [
         (r["outcome"], r["accepted_at_first_review"], r["failure_reason"]) for r in csv_rows
     ] == [
-        ("failed", "na", "timeout"),
+        ("failed", "na", "other"),
         ("failed", "na", "other"),
         ("rejected", "no", "test_or_ci_failure"),
     ]
@@ -1032,7 +1032,7 @@ def test_classify_phase2_failure_streaming_timeout_with_http_200_is_infra() -> N
         "http_status": 200,
         "failure_origin": "infra",
     }
-    assert _classify_phase2_failure(row) == ("failed", "timeout")
+    assert _classify_phase2_failure(row) == ("failed", "other")
 
 
 def test_classify_phase2_failure_http_401_stays_infra_even_with_grading_markers() -> None:
@@ -1040,7 +1040,7 @@ def test_classify_phase2_failure_http_401_stays_infra_even_with_grading_markers(
         "error": "HTTP 401: MissingExpectedToolCalls in body",
         "http_status": 401,
     }
-    assert _classify_phase2_failure(row) == ("failed", "no_slot_or_router_error")
+    assert _classify_phase2_failure(row) == ("failed", "other")
 
 
 def test_phase2_export_streaming_timeout_exports_failed_na(tmp_path) -> None:
@@ -1066,4 +1066,4 @@ def test_phase2_export_streaming_timeout_exports_failed_na(tmp_path) -> None:
         row = next(csv.DictReader(fh))
     assert row["outcome"] == "failed"
     assert row["accepted_at_first_review"] == "na"
-    assert row["failure_reason"] == "timeout"
+    assert row["failure_reason"] == "other"

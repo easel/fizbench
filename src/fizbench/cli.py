@@ -221,19 +221,18 @@ def _infer_failure_origin(row: dict[str, Any]) -> str:
 
 
 def _classify_infra_failure(row: dict[str, Any]) -> tuple[str, str]:
+    """Map infra failures to the seven canonical ``failure_reason`` enum values."""
     err = str(row.get("error") or "").lower()
     status = row.get("http_status")
-    if "timeout" in err or err.startswith("timeouterror"):
-        return "failed", "timeout"
     if "context" in err or "too long" in err or "max_ctx" in err:
         return "failed", "context_out"
-    if isinstance(status, int) and status == 429 or "rate limit" in err or "429" in err:
-        return "failed", "rate_limit"
-    if isinstance(status, int) and status in (401, 403):
-        return "failed", "no_slot_or_router_error"
     if (
         isinstance(status, int)
+        and status in (429, 500, 502, 503, 504)
+        or isinstance(status, int)
         and status >= 500
+        or "rate limit" in err
+        or "429" in err
         or "no slot" in err
         or "slot" in err
         or "router" in err

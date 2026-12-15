@@ -84,6 +84,13 @@ def test_enum_values_enforced_unknown_becomes_empty():
     assert bad["model"] == "(pi) qwen4"  # free-text field passes through as-is
 
 
+@pytest.mark.parametrize("non_canonical", ["timeout", "rate_limit"])
+def test_failure_reason_rejects_non_canonical_values(non_canonical: str) -> None:
+    """Boss Bot result-schema allows exactly seven ``failure_reason`` values."""
+    cells = _cells(ResultRow(outcome="failed", failure_reason=non_canonical))
+    assert cells["failure_reason"] == ""
+
+
 def test_explicit_zero_vs_empty_unknown():
     cells = _cells(
         ResultRow(
