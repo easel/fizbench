@@ -3,12 +3,14 @@ manifest v5 catalog patch export (FEAT-008 Phase 3, CONTRACT-003 §3).
 
 Aggregates scored results across areas (``code-exec``/``code``, ``longctx``,
 ``forge``, ``agent_loop``/adapter rows, ``reasoning``, ``math``, …) per
-``(model, quant_or_backend, thinking_mode)`` group into a transparent weighted
-composite Quality score (``0.0–100.0``) with a per-area ``benchmarks`` map, then
-maps it deterministically to an integer Power (``1–10``) with **no** static
-``local_free <= 6`` cap — empirical evidence may lift a local model past the
-legacy ceiling (documented via ``override_reason``). Rows whose status is
-``skipped_ctx_limit`` are excluded from every denominator.
+``(model, quant_or_backend, think_mode, thinking_style)`` group into a
+transparent weighted composite Quality score (``0.0–100.0``) with a per-area
+``benchmarks`` map, then maps it deterministically to an integer Power
+(``1–10``) with **no** static ``local_free <= 6`` cap — empirical evidence may
+lift a local model past the legacy ceiling (documented via ``override_reason``).
+Rows whose status is ``skipped_ctx_limit`` are excluded from every denominator.
+Pooled rows must share one ``grader_version`` (ADR-003 / CONTRACT-003); partial
+axis coverage is recorded explicitly rather than silently inflating Quality.
 
 Accepts either a CONTRACT-003 §2 envelope JSON (``{"schema_version": ...,
 "records": [...]}``) or raw JSONL result rows. Emits ``fizeau``
@@ -24,6 +26,7 @@ import math
 import re
 import sys
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -31,11 +34,15 @@ from fizbench.envelope import _CONTENT_KEYS, SCHEMA_VERSION
 
 __all__ = [
     "AREA_WEIGHTS",
+    "CORE_AXES",
+    "CalibrationSummary",
     "OVERRIDE_REASON_LOCAL_FREE",
     "load_rows",
     "normalize_area",
+    "group_key",
     "aggregate_results",
     "compute_quality",
+    "summarize_group",
     "quality_to_power",
     "build_patch",
     "build_manifest",
@@ -56,6 +63,9 @@ AREA_WEIGHTS: dict[str, float] = {
     "agent_loop": 1.2,
     "math": 0.9,
 }
+
+#: The core benchmark axes whose coverage defines a *complete* calibration run.
+CORE_AXES: tuple[str, ...] = tuple(sorted(AREA_WEIGHTS))
 
 _AREA_ALIASES = {
     "code-exec": "coding",
@@ -79,6 +89,13 @@ _AREA_ALIASES = {
 OVERRIDE_REASON_LOCAL_FREE = (
     "empirical multi-benchmark Quality lifted power above the legacy static local_free<=6 cap"
 )
+
+PARTIAL_COVERAGE_NOTE = "partial axis coverage {present}/{total} core benchmark axes"
+
+#: Keys rejected anywhere inside a calibration patch beyond ``_CONTENT_KEYS``.
+#: ``"reasoning"`` stays legal strictly as a benchmark-axis key under
+#: ``power_provenance.benchmarks`` (see envelope.py's Slice R1A note).
+_CALIBRATE_LEAK_KEYS = frozenset({"reasoning_content", "thinking"})
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -138,21 +155,30 @@ def _meta(record: Mapping[str, Any]) -> Mapping[str, Any]:
     return meta if isinstance(meta, Mapping) else {}
 
 
-def group_key(record: Mapping[str, Any]) -> tuple[str, str, str] | None:
-    """``(model, quant_or_backend, thinking_mode)`` for one result row."""
+def group_key(record: Mapping[str, Any]) -> tuple[str, str, str, str] | None:
+    """``(model, quant_or_backend, think_mode, thinking_style)`` for one row.
+
+    ``think_mode`` is ``"on"``/``"off"`` for an explicit boolean ``think`` and
+    ``"unknown"`` when absent. Both components participate in pooling, so
+    ``think=True`` and ``think=False`` never merge into one group even when
+    both rows share ``thinking_style="auto"`` (ADR-003 / CONTRACT-003).
+    """
     model = record.get("model")
     if not isinstance(model, str) or not model.strip():
         return None
     meta = _meta(record)
     quant = record.get("quant") or meta.get("quant") or record.get("backend") or meta.get("backend")
-    thinking = record.get("thinking_style") or meta.get("thinking_style")
-    if thinking is None:
-        think = record.get("think", meta.get("think"))
-        thinking = ("think" if think else "no-think") if isinstance(think, bool) else None
+    think = record.get("think")
+    if not isinstance(think, bool):
+        think = meta.get("think")
+    think_mode = "on" if think is True else "off" if think is False else "unknown"
+    style = record.get("thinking_style") or meta.get("thinking_style")
+    thinking_style = str(style) if style else "default"
     return (
         model.strip(),
         str(quant) if quant else "default",
-        str(thinking) if thinking else "default",
+        think_mode,
+        thinking_style,
     )
 
 
@@ -184,9 +210,15 @@ def load_rows(path: str) -> list[dict[str, Any]]:
 
 def aggregate_results(
     rows: Sequence[Mapping[str, Any]],
-) -> dict[tuple[str, str, str], dict[str, list[int]]]:
-    """Sum ``(passed, total)`` per group × canonical area, excluding skipped rows."""
-    groups: dict[tuple[str, str, str], dict[str, list[int]]] = {}
+) -> dict[tuple[str, str, str, str], dict[str, list[int]]]:
+    """Sum ``(passed, total)`` per group × canonical area, excluding skipped rows.
+
+    Raises ``ValueError`` when scored rows within one group × area carry two
+    distinct non-null ``grader_version`` values: incompatible graders must never
+    be pooled (ADR-003 / CONTRACT-003).
+    """
+    groups: dict[tuple[str, str, str, str], dict[str, list[int]]] = {}
+    grader_versions: dict[tuple[str, str, str, str], dict[str, set[Any]]] = {}
     for record in rows:
         key = group_key(record)
         area = normalize_area(record.get("area"))
@@ -195,6 +227,19 @@ def aggregate_results(
         counts = _row_passed_total(record)
         if counts is None:
             continue
+        meta = _meta(record)
+        grader_version = record.get("grader_version")
+        if grader_version is None:
+            grader_version = meta.get("grader_version")
+        versions = grader_versions.setdefault(key, {}).setdefault(area, set())
+        if grader_version is not None:
+            if versions and grader_version not in versions:
+                clash = sorted(str(v) for v in versions | {grader_version})
+                raise ValueError(
+                    f"refusing to pool incompatible grader versions {' vs '.join(clash)} "
+                    f"for model {key[0]!r} area {area!r} (ADR-003 / CONTRACT-003)"
+                )
+            versions.add(grader_version)
         acc = groups.setdefault(key, {}).setdefault(area, [0, 0])
         acc[0] += counts[0]
         acc[1] += counts[1]
@@ -221,6 +266,39 @@ def quality_to_power(quality: float) -> int:
     return max(1, min(10, int(q // 10) + 1))
 
 
+@dataclass(frozen=True)
+class CalibrationSummary:
+    """Per-group calibration result including partial-axis-coverage context."""
+
+    quality: float
+    benchmarks: dict[str, float] = field(default_factory=dict)
+    axes_present: int = 0
+    axes_total: int = len(CORE_AXES)
+
+    @property
+    def axis_coverage(self) -> float:
+        """Fraction of core benchmark axes present (``0.0``..``1.0``)."""
+        if self.axes_total <= 0:
+            return 0.0
+        return self.axes_present / self.axes_total
+
+    @property
+    def full_coverage(self) -> bool:
+        return self.axes_present >= self.axes_total
+
+    def missing_axes(self) -> tuple[str, ...]:
+        return tuple(a for a in CORE_AXES if a not in self.benchmarks)
+
+
+def summarize_group(areas: Mapping[str, Sequence[int]]) -> CalibrationSummary:
+    """Quality/benchmarks plus explicit ``axis_coverage`` for one calibration group."""
+    quality, benchmarks = compute_quality(areas)
+    present = sum(1 for area in benchmarks if area in AREA_WEIGHTS)
+    return CalibrationSummary(
+        quality=quality, benchmarks=benchmarks, axes_present=present, axes_total=len(CORE_AXES)
+    )
+
+
 def _check_date(value: Any, field: str) -> None:
     if not isinstance(value, str) or not _DATE_RE.match(value):
         raise ValueError(f"{field}: expected YYYY-MM-DD date string, got {value!r}")
@@ -239,16 +317,27 @@ def build_patch(
     benchmark_as_of: str | None = None,
     swe_bench_verified: float | None = None,
     live_code_bench: bool | None = None,
+    axes_present: int | None = None,
 ) -> dict[str, Any]:
-    """Build one manifest v5 per-model patch entry (calibration data only)."""
+    """Build one manifest v5 per-model patch entry (calibration data only).
+
+    ``axes_present`` (number of core benchmark axes covered by this run) records
+    explicit partial-coverage context in ``override_reason`` when fewer than all
+    :data:`CORE_AXES` are present; the v5 field allowlist itself stays strict.
+    """
     if cost_input_per_m is None and deployment_class == "local_free":
         cost_input_per_m = 0.0
     if cost_output_per_m is None and deployment_class == "local_free":
         cost_output_per_m = 0.0
     power = quality_to_power(quality)
-    override_reason = (
-        OVERRIDE_REASON_LOCAL_FREE if deployment_class == "local_free" and power >= 7 else None
-    )
+    reason_parts: list[str] = []
+    if deployment_class == "local_free" and power >= 7:
+        reason_parts.append(OVERRIDE_REASON_LOCAL_FREE)
+    if axes_present is not None and axes_present < len(CORE_AXES):
+        reason_parts.append(
+            PARTIAL_COVERAGE_NOTE.format(present=axes_present, total=len(CORE_AXES))
+        )
+    override_reason = "; ".join(reason_parts) if reason_parts else None
     patch: dict[str, Any] = {
         "model": model,
         "power": power,
@@ -274,15 +363,21 @@ def build_manifest(patches: Sequence[Mapping[str, Any]], *, catalog_version: str
     return {"manifest_version": 5, "catalog_version": catalog_version, "patches": list(patches)}
 
 
-def _reject_content_leaks(value: Any) -> None:
+def _reject_content_leaks(value: Any, path: tuple[str, ...] = ()) -> None:
+    forbidden = _CONTENT_KEYS | _CALIBRATE_LEAK_KEYS
     if isinstance(value, Mapping):
         for k, v in value.items():
-            if k in _CONTENT_KEYS:
+            if k in forbidden:
                 raise ValueError(f"patch contains forbidden content field {k!r}")
-            _reject_content_leaks(v)
+            if k == "reasoning" and path != ("power_provenance", "benchmarks"):
+                raise ValueError(
+                    "patch field 'reasoning' is permitted only as a benchmark axis key "
+                    "under power_provenance.benchmarks"
+                )
+            _reject_content_leaks(v, path + (str(k),))
     elif isinstance(value, list):
         for item in value:
-            _reject_content_leaks(item)
+            _reject_content_leaks(item, path)
 
 
 def validate_calibration_patch(manifest: Mapping[str, Any]) -> dict[str, Any]:
@@ -381,18 +476,36 @@ def _emit_yaml(value: Any, indent: int, out: list[str]) -> None:
     pad = "  " * indent
     if isinstance(value, Mapping):
         for key, val in value.items():
-            if isinstance(val, (Mapping, list)) and val:
-                out.append(f"{pad}{_yaml_key(str(key))}:")
-                _emit_yaml(val, indent + 1, out)
+            if isinstance(val, Mapping):
+                if val:
+                    out.append(f"{pad}{_yaml_key(str(key))}:")
+                    _emit_yaml(val, indent + 1, out)
+                else:
+                    out.append(f"{pad}{_yaml_key(str(key))}: {{}}")
+            elif isinstance(val, list):
+                if val:
+                    out.append(f"{pad}{_yaml_key(str(key))}:")
+                    _emit_yaml(val, indent + 1, out)
+                else:
+                    out.append(f"{pad}{_yaml_key(str(key))}: []")
             else:
                 out.append(f"{pad}{_yaml_key(str(key))}: {_yaml_scalar(val)}")
     elif isinstance(value, list):
         for item in value:
-            if isinstance(item, (Mapping, list)) and item:
+            if isinstance(item, Mapping) and item:
                 buf: list[str] = []
                 _emit_yaml(item, indent + 1, buf)
                 out.append(pad + "- " + buf[0].strip())
                 out.extend(buf[1:])
+            elif isinstance(item, list) and item:
+                buf = []
+                _emit_yaml(item, indent + 1, buf)
+                out.append(pad + "- " + buf[0].strip())
+                out.extend(buf[1:])
+            elif isinstance(item, Mapping):
+                out.append(f"{pad}- {{}}")
+            elif isinstance(item, list):
+                out.append(f"{pad}- []")
             else:
                 out.append(f"{pad}- {_yaml_scalar(item)}")
 
@@ -425,23 +538,103 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--cost-input-per-m", type=float, default=None)
     parser.add_argument("--cost-output-per-m", type=float, default=None)
+    parser.add_argument(
+        "--thinking-mode",
+        default=None,
+        metavar="MODE",
+        help=(
+            "keep only rows whose think mode matches ('on', 'off', 'unknown', or a "
+            "thinking_style value); disambiguates same-model variants"
+        ),
+    )
+    parser.add_argument(
+        "--quant",
+        default=None,
+        metavar="QUANT_OR_BACKEND",
+        help="keep only rows whose quant/backend matches; disambiguates same-model variants",
+    )
+    parser.add_argument(
+        "--require-full-axes",
+        action="store_true",
+        help=(
+            "refuse (exit 2) when any calibration group covers fewer than all core "
+            "benchmark axes instead of exporting partial coverage"
+        ),
+    )
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     _check_date(args.catalog_version, "catalog-version")
     rows = load_rows(args.input)
-    groups = aggregate_results(rows)
+    if args.thinking_mode is not None or args.quant is not None:
+        kept = []
+        for record in rows:
+            key = group_key(record)
+            if key is None:
+                continue
+            _model, quant_tok, think_tok, style_tok = key
+            if args.thinking_mode is not None and args.thinking_mode not in (think_tok, style_tok):
+                continue
+            if args.quant is not None and quant_tok != args.quant:
+                continue
+            kept.append(record)
+        rows = kept
+    try:
+        groups = aggregate_results(rows)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    by_model: dict[str, list[tuple[str, str, str, str]]] = {}
+    for key in groups:
+        by_model.setdefault(key[0], []).append(key)
+    ambiguous = {model: keys for model, keys in by_model.items() if len(keys) > 1}
+    if ambiguous:
+        lines = [
+            "error: model maps to multiple distinct calibration variants; refusing to "
+            "emit duplicate model patches"
+        ]
+        for model in sorted(ambiguous):
+            lines.append(f"  model {model!r} has {len(ambiguous[model])} variants:")
+            for key in sorted(ambiguous[model]):
+                _m, quant, think_mode, thinking_style = key
+                lines.append(
+                    f"    quant={quant} --thinking-mode={think_mode} "
+                    f"thinking_style={thinking_style}"
+                )
+        lines.append(
+            "re-run with --thinking-mode <on|off> and/or --quant <quant_or_backend> "
+            "to select exactly one variant per model"
+        )
+        print("\n".join(lines), file=sys.stderr)
+        return 2
+    summaries: dict[tuple[str, str, str, str], CalibrationSummary] = {}
+    for key, areas in sorted(groups.items()):
+        summaries[key] = summarize_group(areas)
+    if args.require_full_axes:
+        partial = [(key, s) for key, s in sorted(summaries.items()) if not s.full_coverage]
+        if partial:
+            lines = ["error: --require-full-axes set but these groups have partial axis coverage:"]
+            for key, s in partial:
+                missing = ", ".join(s.missing_axes())
+                lines.append(
+                    f"  model {key[0]!r}: {s.axes_present}/{s.axes_total} core axes present"
+                    + (f" (missing: {missing})" if missing else "")
+                )
+            lines.append("no manifest written; add the missing benchmark areas or drop the flag")
+            print("\n".join(lines), file=sys.stderr)
+            return 2
     patches = []
-    for (model, _quant, _mode), areas in sorted(groups.items()):
-        quality, benchmarks = compute_quality(areas)
+    for key in sorted(groups):
+        summary = summaries[key]
         patches.append(
             build_patch(
-                model,
-                quality=quality,
-                benchmarks=benchmarks,
+                key[0],
+                quality=summary.quality,
+                benchmarks=summary.benchmarks,
                 catalog_version=args.catalog_version,
                 deployment_class=args.deployment_class,
                 cost_input_per_m=args.cost_input_per_m,
                 cost_output_per_m=args.cost_output_per_m,
                 benchmark_as_of=args.as_of,
+                axes_present=summary.axes_present,
             )
         )
     manifest = build_manifest(patches, catalog_version=args.catalog_version)
