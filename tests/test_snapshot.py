@@ -78,6 +78,7 @@ def _stub_area_runners(
         server_honors_api_flags: bool,
         stream: bool = False,
         thinking_style: str = "auto",
+        **kwargs: Any,
     ) -> tuple[dict[str, Any], bool]:
         areas_written.append(area)
         n = questions if questions is not None else 3
@@ -118,6 +119,7 @@ def _stub_area_runners(
         thinking_budget_tokens: int | None = None,
         model_card: dict[str, Any] | None = None,
         server_honors_api_flags: bool = False,
+        **kwargs: Any,
     ) -> dict[str, Any]:
         areas_written.append("forge")
         forge_calls.append(
@@ -126,6 +128,8 @@ def _stub_area_runners(
                 "think": think,
                 "thinking_style": thinking_style,
                 "reasoning_effort": reasoning_effort,
+                "thinking_budget_tokens": thinking_budget_tokens,
+                "model_card": model_card,
                 "server_honors_api_flags": server_honors_api_flags,
             }
         )
@@ -602,3 +606,84 @@ def test_snapshot_forge_branch_threads_think_parity_kwargs(
     assert kw["thinking_style"] == "openai"
     assert kw["server_honors_api_flags"] is False
     assert kw["questions"] is None
+
+
+def test_snapshot_run_areas_forwards_model_card_and_thinking_budget(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    recorded: list[dict[str, Any]] = []
+
+    def fake_standard(
+        area: str,
+        *,
+        out_root: Path,
+        model_card: dict[str, Any] | None = None,
+        thinking_budget_tokens: int | None = None,
+        reasoning_effort: str = "high",
+        thinking_style: str = "auto",
+        **kw: Any,
+    ) -> tuple[dict[str, Any], bool]:
+        recorded.append(
+            {
+                "runner": "standard",
+                "area": area,
+                "model_card": model_card,
+                "thinking_budget_tokens": thinking_budget_tokens,
+                "reasoning_effort": reasoning_effort,
+                "thinking_style": thinking_style,
+            }
+        )
+        payload = {"area": area, "thinking_style": thinking_style}
+        (out_root / f"{area}.json").write_text(json.dumps(payload))
+        return (
+            {"area": area, "n": 1, "pass": 1, "rate": 100.0, "wall_total": 0.1, "wall_median": 0.1},
+            False,
+        )
+
+    def fake_forge(**kw: Any) -> dict[str, Any]:
+        recorded.append({"runner": "forge", **kw})
+        return {
+            "area": "forge",
+            "n": 1,
+            "pass": 1,
+            "rate": 100.0,
+            "wall_total": 0.1,
+            "wall_median": 0.1,
+        }
+
+    monkeypatch.setattr(snapshot, "_run_standard_area_to_dir", fake_standard)
+    monkeypatch.setattr(snapshot, "_run_forge_area_to_dir", fake_forge)
+
+    card = {"thinking_style": "qwen", "model": "mock"}
+    summary, aborted = snapshot._run_areas(
+        [("smoke", 1), ("forge", 1)],
+        out_root=tmp_path,
+        url="http://127.0.0.1:9",
+        model="mock-model",
+        auth_header="",
+        timeout=5,
+        max_tokens=512,
+        think=True,
+        temperature=None,
+        top_p=None,
+        top_k=None,
+        no_fail_fast=False,
+        prompt_thinking_control="auto",
+        server_honors_api_flags=True,
+        thinking_style="auto",
+        reasoning_effort="medium",
+        thinking_budget_tokens=2048,
+        model_card=card,
+        card_source="props",
+        card_stem="mock",
+    )
+    assert not aborted
+    assert len(summary) == 2
+    std = next(r for r in recorded if r.get("runner") == "standard")
+    assert std["model_card"] == card
+    assert std["thinking_budget_tokens"] == 2048
+    assert std["reasoning_effort"] == "medium"
+    forge_kw = next(r for r in recorded if r.get("runner") == "forge")
+    assert forge_kw["model_card"] == card
+    assert forge_kw["thinking_budget_tokens"] == 2048
+    assert forge_kw["reasoning_effort"] == "medium"

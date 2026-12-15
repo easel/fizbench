@@ -568,12 +568,9 @@ def test_phase2_export_failure_split_and_host_normalization(tmp_path):
         first["failure_reason"],
     ) == ("accepted", "yes", "0", "none")
     assert first["host"] == "api.example.com"  # lowercase hostname, no port
-    assert parsed[1]["outcome"] == "failed" and parsed[1]["failure_reason"] == "other"
+    assert parsed[1]["outcome"] == "failed" and parsed[1]["failure_reason"] == "timeout"
     assert parsed[2]["outcome"] == "failed" and parsed[2]["failure_reason"] == "context_out"
-    assert (
-        parsed[3]["outcome"] == "failed"
-        and parsed[3]["failure_reason"] == "no_slot_or_router_error"
-    )
+    assert parsed[3]["outcome"] == "failed" and parsed[3]["failure_reason"] == "rate_limit"
     assert (
         parsed[4]["outcome"] == "rejected" and parsed[4]["failure_reason"] == "test_or_ci_failure"
     )

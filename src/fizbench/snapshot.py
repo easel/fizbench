@@ -50,6 +50,7 @@ from fizbench.cli import (
 )
 from fizbench.hostinfo import host_info_to_canonical, probe_host_info
 from fizbench.levels import LEVELS, resolve_level
+from fizbench.model_cards import normalize_model_card_stem, resolve_card
 
 # Strict allowlist for the runtime config block. Mirrors the canonical
 # field set in ``lucebox.types.DflashRuntime`` (the 11 fields persisted
@@ -204,6 +205,11 @@ def _run_areas(
     server_honors_api_flags: bool,
     stream: bool = False,
     thinking_style: str = "auto",
+    reasoning_effort: str = "high",
+    thinking_budget_tokens: int | None = None,
+    model_card: dict[str, Any] | None = None,
+    card_source: str | None = None,
+    card_stem: str | None = None,
     longctx_tier: str = "full",
     forge_transport: str = "auto",
     max_ctx: int | None = None,
@@ -227,6 +233,9 @@ def _run_areas(
                 # (item 152 sol S1 / F2).
                 "think": think,
                 "thinking_style": thinking_style,
+                "reasoning_effort": reasoning_effort,
+                "thinking_budget_tokens": thinking_budget_tokens,
+                "model_card": model_card,
                 "server_honors_api_flags": server_honors_api_flags,
             }
             if forge_transport != "auto":
@@ -265,6 +274,11 @@ def _run_areas(
             "server_honors_api_flags": server_honors_api_flags,
             "stream": stream,
             "thinking_style": thinking_style,
+            "reasoning_effort": reasoning_effort,
+            "thinking_budget_tokens": thinking_budget_tokens,
+            "model_card": model_card,
+            "card_source": card_source,
+            "card_stem": card_stem,
         }
         if longctx_tier != "full":
             std_kwargs["longctx_tier"] = longctx_tier
@@ -396,6 +410,18 @@ def main(argv: list[str] | None = None) -> int:
         choices=["auto", "openai", "anthropic", "qwen", "off"],
         default="auto",
         help="Provider-specific thinking parameter shape (default: auto).",
+    )
+    ap.add_argument(
+        "--reasoning-effort",
+        choices=["low", "medium", "high"],
+        default="high",
+        help="OpenAI-shape reasoning_effort tier in think mode (default: high).",
+    )
+    ap.add_argument(
+        "--thinking-budget-tokens",
+        type=int,
+        default=None,
+        help="Anthropic-shape thinking.budget_tokens hint in think mode (optional).",
     )
     ap.add_argument(
         "--longctx-tier",
@@ -539,6 +565,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[fizbench snapshot] --model default → '{resolved}'", flush=True)
 
     server_honors = bool(props.get("model_card_source")) if props else False
+    props_model_card = (
+        props.get("model_card") if isinstance(props.get("model_card"), dict) else None
+    )
+    resolved_card, card_source = resolve_card(model, props_model_card)
+    card_stem = normalize_model_card_stem(model)
     effective_max_ctx, max_ctx_source = resolve_endpoint_max_ctx(
         cli_max_ctx=ns.max_ctx,
         props=props,
@@ -577,6 +608,11 @@ def main(argv: list[str] | None = None) -> int:
             server_honors_api_flags=server_honors,
             stream=ns.stream,
             thinking_style=ns.thinking_style,
+            reasoning_effort=ns.reasoning_effort,
+            thinking_budget_tokens=ns.thinking_budget_tokens,
+            model_card=resolved_card,
+            card_source=card_source,
+            card_stem=card_stem,
             longctx_tier=ns.longctx_tier,
             forge_transport=ns.forge_transport,
             max_ctx=effective_max_ctx,

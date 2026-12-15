@@ -164,6 +164,84 @@ _MODEL_SIDE_GRADING_MARKERS: tuple[str, ...] = (
     "toolresolutionerror",
 )
 
+_TRANSPORT_EXCEPTION_PREFIXES: tuple[str, ...] = (
+    "TimeoutError",
+    "URLError",
+    "ConnectionError",
+    "OSError",
+    "ConnectionRefusedError",
+    "ConnectionResetError",
+    "BrokenPipeError",
+    "SSLError",
+)
+
+
+def _infer_failure_origin(row: dict[str, Any]) -> str:
+    """Classify a failed row as infrastructure vs model-side grading."""
+    explicit = row.get("failure_origin")
+    if explicit in ("infra", "grading"):
+        return explicit
+
+    err = str(row.get("error") or "")
+    err_lower = err.lower()
+    err_compact = err_lower.replace("_", "").replace(" ", "")
+    status = row.get("http_status")
+
+    if isinstance(status, int) and status != 200:
+        return "infra"
+
+    if err:
+        exc_name = err.split(":", 1)[0].strip()
+        if exc_name in _TRANSPORT_EXCEPTION_PREFIXES:
+            return "infra"
+
+    if "context" in err_lower or "too long" in err_lower or "max_ctx" in err_lower:
+        return "infra"
+
+    if any(m in err_compact for m in _MODEL_SIDE_GRADING_MARKERS):
+        return "grading"
+
+    if isinstance(status, int) and status == 200:
+        return "grading"
+
+    if not err:
+        return "grading"
+    if (
+        isinstance(status, int)
+        and status >= 500
+        or "rate limit" in err_lower
+        or "429" in err_lower
+        or "no slot" in err_lower
+        or "slot" in err_lower
+        or "router" in err_lower
+        or "capacity" in err_lower
+    ):
+        return "infra"
+    return "infra"
+
+
+def _classify_infra_failure(row: dict[str, Any]) -> tuple[str, str]:
+    err = str(row.get("error") or "").lower()
+    status = row.get("http_status")
+    if "timeout" in err or err.startswith("timeouterror"):
+        return "failed", "timeout"
+    if "context" in err or "too long" in err or "max_ctx" in err:
+        return "failed", "context_out"
+    if isinstance(status, int) and status == 429 or "rate limit" in err or "429" in err:
+        return "failed", "rate_limit"
+    if isinstance(status, int) and status in (401, 403):
+        return "failed", "no_slot_or_router_error"
+    if (
+        isinstance(status, int)
+        and status >= 500
+        or "no slot" in err
+        or "slot" in err
+        or "router" in err
+        or "capacity" in err
+    ):
+        return "failed", "no_slot_or_router_error"
+    return "failed", "other"
+
 
 def _classify_phase2_failure(row: dict[str, Any]) -> tuple[str, str]:
     """Split a failed row into ``(outcome, failure_reason)`` per result-schema.
@@ -173,52 +251,29 @@ def _classify_phase2_failure(row: dict[str, Any]) -> tuple[str, str]:
     that completed the HTTP round-trip but graded wrong stays
     ``outcome=rejected`` / ``test_or_ci_failure``.
     """
-    err = str(row.get("error") or "").lower()
-    status = row.get("http_status")
-    if not err:
+    origin = _infer_failure_origin(row)
+    if origin == "grading":
         return "rejected", "test_or_ci_failure"
-    if "context" in err or "too long" in err or "max_ctx" in err:
-        return "failed", "context_out"
-    if (
-        isinstance(status, int)
-        and status >= 500
-        or "rate limit" in err
-        or "429" in err
-        or "no slot" in err
-        or "slot" in err
-        or "router" in err
-        or "quota" in err
-        or "capacity" in err
-    ):
-        return "failed", "no_slot_or_router_error"
-    # Model-side grading misses on a completed HTTP 200 round-trip (forge
-    # tool-call/final-answer validation, turn limits, arg parse errors): the
-    # request reached the model and review rejected it — never infra "failed"
-    # (item 152 sol S1 / F3). The status==200 catch-all covers any future
-    # validator name; genuine transport failures carry no completed status.
-    if (isinstance(status, int) and status == 200) or any(
-        m in err for m in _MODEL_SIDE_GRADING_MARKERS
-    ):
-        return "rejected", "test_or_ci_failure"
-    # Anything else infra-side (timeouts, connection resets, DNS, ...) fails
-    # closed onto the generic infra reason.
-    return "failed", "other"
+    return _classify_infra_failure(row)
 
 
 def _resolved_thinking_style(rows: list[dict[str, Any]], requested: str) -> str:
-    """First row-carried resolved wire style, else the request itself.
+    """Resolved wire style(s) on rows, else the request itself.
 
-    Every real row (:func:`fizbench.runner.run_case` / :func:
-    ``fizbench.areas.forge.run_forge_area``) carries the *resolved* style, so
-    exports and pool/group keys never mask differing wire configurations
-    behind a bare ``auto`` on one area while another logs the concrete style
-    (item 152 sol S1 / F2). Empty/synthetic inputs fall back to ``requested``.
+    Every real row carries the resolved style. When rows disagree, emit
+    ``"mixed"`` so native summaries and envelopes never mask differing inputs
+    behind the first row or an unresolved ``auto`` request.
     """
+    styles: set[str] = set()
     for r in rows:
         s = r.get("thinking_style")
         if isinstance(s, str) and s:
-            return s
-    return requested
+            styles.add(s)
+    if not styles:
+        return requested
+    if len(styles) == 1:
+        return next(iter(styles))
+    return "mixed"
 
 
 def _phase2_export(
@@ -237,10 +292,7 @@ def _phase2_export(
     """
     scored = [r for r in rows if not longctx.is_skipped_ctx_limit_row(r)]
     ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    # CONTRACT-003 metadata must agree with the native JSON/row telemetry:
-    # record the resolved wire style every row actually carried, not the raw
-    # --thinking-style request (often "auto") — item 152 sol S1 / F2.
-    resolved_style = _resolved_thinking_style(rows, getattr(args, "thinking_style", "auto"))
+    requested_style = getattr(args, "thinking_style", "auto")
     run_id = f"{args.name or _endpoint_host(args.url)}-{area}-{ts}"
     csv_rows: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
@@ -279,6 +331,9 @@ def _phase2_export(
                 "pool_spent": None,
             }
         )
+        row_style = r.get("thinking_style")
+        if not isinstance(row_style, str) or not row_style:
+            row_style = requested_style
         records.append(
             {
                 "schema_version": SCHEMA_VERSION,
@@ -305,7 +360,7 @@ def _phase2_export(
                 },
                 "metadata": {
                     "grader_version": __version__,
-                    "thinking_style": resolved_style,
+                    "thinking_style": row_style,
                     "think": think,
                     "quant": None,
                     "host": None,
@@ -388,9 +443,8 @@ def _warn_phase2_scope(
     ``ignored`` lists the ``(flag, attribute)`` pairs the caller's dispatch
     path genuinely drops; anything outside that subset still applies and must
     not be warned about (residual R2 — an operator should not think caps were
-    enforced, nor that exports were skipped). Sweeps and agent_recorded still
-    ignore the full flag set (Phase 3 follow-up). Warn rather than fail
-    silently so an operator does not think caps were enforced.
+    enforced, nor that exports were skipped). Warn rather than fail silently
+    so an operator does not think caps were enforced.
     """
     active = [name for name, attr in ignored if getattr(args, attr, None) is not None]
     if active:
@@ -1589,7 +1643,7 @@ def main() -> int:
             "model": args.model,
             "think": think,
             "stream": effective_stream,
-            "thinking_style": _resolved_thinking_style(rows, thinking_style),
+            "thinking_style": _resolved_thinking_style(scored_rows, thinking_style),
             "max_tokens": max_tokens,
             "n": len(scored_rows),
             "n_total": len(rows),

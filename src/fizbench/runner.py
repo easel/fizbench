@@ -576,6 +576,7 @@ def run_case(
             "sampling": sampling_sent,
             "client_thinking": off_block,
             "_thinking_injection": injection_info,
+            "failure_origin": "infra",
         }
 
     if aborted:

@@ -31,6 +31,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from fractions import Fraction
 from typing import Any
 
 from fizbench.envelope import _CONTENT_KEYS, SCHEMA_VERSION
@@ -280,24 +281,44 @@ def aggregate_results(
     return groups
 
 
-def _percent_benchmarks_unrounded(areas: Mapping[str, Sequence[int]]) -> dict[str, float]:
-    """Per-area percent benchmarks **before** 1-decimal display rounding.
+def _as_fraction(value: float | Fraction) -> Fraction:
+    if isinstance(value, Fraction):
+        return value
+    return Fraction(str(value))
 
-    Threshold evaluations (weak core-axis guard, ``quality_to_raw_power`` ladder)
-    must see these unrounded values so display rounding can never flip a tier or
-    mask a sub-threshold score (ADR-003 empirical calibration).
-    """
+
+def _percent_benchmarks_unrounded(areas: Mapping[str, Sequence[int]]) -> dict[str, float]:
+    """Per-area percent benchmarks **before** 1-decimal display rounding."""
+    exact = _percent_benchmarks_exact(areas)
+    return {area: float(pct) for area, pct in exact.items()}
+
+
+def _percent_benchmarks_exact(areas: Mapping[str, Sequence[int]]) -> dict[str, Fraction]:
+    """Exact per-area pass percentages as :class:`fractions.Fraction`."""
     return {
-        area: 100.0 * passed / total for area, (passed, total) in sorted(areas.items()) if total > 0
+        area: Fraction(passed * 100, total)
+        for area, (passed, total) in sorted(areas.items())
+        if total > 0
     }
+
+
+def _composite_quality_exact(benchmarks: Mapping[str, Fraction]) -> Fraction:
+    """Weighted composite Quality from exact per-area percentages."""
+    if not benchmarks:
+        return Fraction(0)
+    weight_sum = sum(_as_fraction(AREA_WEIGHTS.get(a, 1.0)) for a in benchmarks)
+    if weight_sum == 0:
+        return Fraction(0)
+    total = sum(pct * _as_fraction(AREA_WEIGHTS.get(a, 1.0)) for a, pct in benchmarks.items())
+    return total / weight_sum
 
 
 def _composite_quality_unrounded(benchmarks: Mapping[str, float]) -> float:
     """Weighted composite Quality from **unrounded** per-area percentages."""
     if not benchmarks:
         return 0.0
-    weight_sum = sum(AREA_WEIGHTS.get(a, 1.0) for a in benchmarks)
-    return sum(pct * AREA_WEIGHTS.get(a, 1.0) for a, pct in benchmarks.items()) / weight_sum
+    exact = {a: _as_fraction(v) for a, v in benchmarks.items()}
+    return float(_composite_quality_exact(exact))
 
 
 def compute_quality(areas: Mapping[str, Sequence[int]]) -> tuple[float, dict[str, float]]:
@@ -328,16 +349,17 @@ _POWER_LADDER: tuple[tuple[float, int], ...] = (
 )
 
 
-def quality_to_raw_power(quality: float) -> int:
+def quality_to_raw_power(quality: float | Fraction) -> int:
     """Deterministic tiered Quality ``0–100`` → raw Power ``1–10`` mapping.
 
     Non-linear Phase 4A ladder (no local_free cap applied here; see
     :func:`coverage_power_cap` and :func:`compute_power` for the ceilings that
     gate the final Power).
     """
-    q = max(0.0, min(100.0, float(quality)))
+    q = _as_fraction(quality)
+    q_clamped = max(Fraction(0), min(Fraction(100), q))
     for threshold, power in _POWER_LADDER:
-        if q >= threshold:
+        if q_clamped >= _as_fraction(threshold):
             return power
     return 1
 
@@ -373,14 +395,29 @@ def coverage_power_cap(present_axes: Sequence[str] | Mapping[str, Any]) -> int:
     return 6 if n == 2 else 7
 
 
+_WEAK_CORE_AXIS_THRESHOLD_EXACT = Fraction(60, 1)
+
+
+def _format_weak_axis_pct(pct: float | Fraction) -> str:
+    """Display a sub-60% axis score without rounding up to ``60``."""
+    val = float(_as_fraction(pct))
+    if val >= 60.0:
+        return f"{val:.2f}"
+    text = f"{val:.6f}".rstrip("0").rstrip(".")
+    if text and float(text) >= 60.0:
+        text = f"{math.floor(val * 10000) / 10000:.4f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+
 def _weak_core_axis_failures(
-    benchmarks: Mapping[str, float],
-) -> list[tuple[str, float]]:
+    benchmarks: Mapping[str, float | Fraction],
+) -> list[tuple[str, Fraction]]:
     """Present weak core axes (``coding``/``tool_use``/``agent_loop``) below 60%."""
+    threshold = _WEAK_CORE_AXIS_THRESHOLD_EXACT
     return sorted(
-        (area, float(pct))
+        (area, _as_fraction(pct))
         for area, pct in benchmarks.items()
-        if area in WEAK_CORE_AXES and float(pct) < WEAK_CORE_AXIS_THRESHOLD
+        if area in WEAK_CORE_AXES and _as_fraction(pct) < threshold
     )
 
 
@@ -398,7 +435,7 @@ def _coverage_cap_reason(axes: set[str], cap: int) -> str:
 
 
 def compute_power(
-    quality: float, benchmarks: Mapping[str, float]
+    quality: float | Fraction, benchmarks: Mapping[str, float | Fraction]
 ) -> tuple[int, int, int, tuple[str, ...]]:
     """Return ``(power, raw_power, power_cap, cap_reasons)`` for one calibration.
 
@@ -418,7 +455,8 @@ def compute_power(
         reasons.append(_coverage_cap_reason(set(benchmarks) & set(CORE_AXES), cov_cap))
     if weak:
         detail = ", ".join(
-            f"{area} {pct:g}% < {WEAK_CORE_AXIS_THRESHOLD:.0f}%" for area, pct in weak
+            f"{area} {_format_weak_axis_pct(pct)}% < {WEAK_CORE_AXIS_THRESHOLD:.0f}%"
+            for area, pct in weak
         )
         reasons.append(CAP_REASON_WEAK_CORE.format(detail=detail, cap=WEAK_CORE_POWER_CAP))
     cap = min(cov_cap, weak_cap)
@@ -473,12 +511,14 @@ def summarize_group(areas: Mapping[str, Sequence[int]]) -> CalibrationSummary:
     **unrounded** percentages and composite Quality; 1-decimal rounding is
     applied only to the emitted display fields ``quality``/``benchmarks``.
     """
-    benchmarks_raw = _percent_benchmarks_unrounded(areas)
-    quality_raw = _composite_quality_unrounded(benchmarks_raw)
+    benchmarks_exact = _percent_benchmarks_exact(areas)
+    quality_exact = _composite_quality_exact(benchmarks_exact)
+    benchmarks_raw = {area: float(pct) for area, pct in benchmarks_exact.items()}
+    quality_raw = float(quality_exact)
     quality = round(quality_raw, 1)
     benchmarks = {area: round(pct, 1) for area, pct in benchmarks_raw.items()}
     present = sum(1 for area in benchmarks if area in AREA_WEIGHTS)
-    _power, raw_power, power_cap, cap_reasons = compute_power(quality_raw, benchmarks_raw)
+    _power, raw_power, power_cap, cap_reasons = compute_power(quality_exact, benchmarks_exact)
     return CalibrationSummary(
         quality=quality,
         benchmarks=benchmarks,
@@ -536,7 +576,12 @@ def build_patch(
         cost_output_per_m = 0.0
     eval_quality = quality if quality_raw is None else quality_raw
     eval_benchmarks = benchmarks if benchmarks_raw is None else benchmarks_raw
-    power, _raw_power, _power_cap, cap_reasons = compute_power(eval_quality, eval_benchmarks)
+    eval_quality_exact = _as_fraction(eval_quality)
+    eval_benchmarks_exact = {a: _as_fraction(v) for a, v in eval_benchmarks.items()}
+    power, _raw_power, _power_cap, cap_reasons = compute_power(
+        eval_quality_exact, eval_benchmarks_exact
+    )
+    display_benchmarks = {area: round(float(v), 1) for area, v in benchmarks.items()}
     reason_parts: list[str] = list(cap_reasons)
     if deployment_class == "local_free" and power >= 7:
         reason_parts.append(OVERRIDE_REASON_LOCAL_FREE)
@@ -550,7 +595,7 @@ def build_patch(
         "power": power,
         "power_provenance": {
             "method": METHOD,
-            "benchmarks": dict(sorted(benchmarks.items())),
+            "benchmarks": dict(sorted(display_benchmarks.items())),
             "recency": catalog_version,
             "cost_input_per_m": cost_input_per_m,
             "cost_output_per_m": cost_output_per_m,

@@ -125,6 +125,38 @@ def resolve_thinking_style(
     return "openai"
 
 
+def resolve_anthropic_thinking_budget(
+    max_tokens: int,
+    thinking_budget_tokens: int | None,
+    *,
+    think: bool,
+) -> int | None:
+    """Resolve or validate Anthropic extended-thinking ``budget_tokens``.
+
+    Native Messages API requires ``1024 <= budget_tokens < max_tokens`` when
+    thinking is enabled. When ``think`` is false, the budget is not attached
+    and this returns ``thinking_budget_tokens`` unchanged.
+    """
+    if not think:
+        return thinking_budget_tokens
+    if max_tokens <= 1024:
+        raise ValueError(f"native Anthropic thinking requires max_tokens > 1024 (got {max_tokens})")
+    if thinking_budget_tokens is None:
+        budget = max(1024, min(4096, max_tokens // 2))
+        if budget >= max_tokens:
+            budget = max_tokens - 1
+        return budget
+    budget = int(thinking_budget_tokens)
+    if budget < 1024:
+        raise ValueError(f"native Anthropic thinking requires budget_tokens >= 1024 (got {budget})")
+    if budget >= max_tokens:
+        raise ValueError(
+            f"native Anthropic thinking requires budget_tokens < max_tokens "
+            f"(got budget_tokens={budget}, max_tokens={max_tokens})"
+        )
+    return budget
+
+
 def apply_thinking_style(
     body: dict[str, Any],
     *,
@@ -294,6 +326,7 @@ __all__ = [
     "THINKING_STYLES",
     "apply_thinking_style",
     "maybe_inject_thinking_token",
+    "resolve_anthropic_thinking_budget",
     "resolve_thinking_style",
     "verify_thinking_control",
 ]

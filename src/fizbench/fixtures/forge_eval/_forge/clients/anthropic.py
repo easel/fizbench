@@ -116,6 +116,14 @@ class AnthropicClient:
             if role == "assistant":
                 if "tool_calls" in msg:
                     blocks: list[dict[str, Any]] = []
+                    preserved = msg.get("anthropic_content_blocks")
+                    if isinstance(preserved, list):
+                        for block in preserved:
+                            if isinstance(block, dict) and block.get("type") in (
+                                "thinking",
+                                "redacted_thinking",
+                            ):
+                                blocks.append(dict(block))
                     content = msg.get("content", "")
                     if content:
                         blocks.append({"type": "text", "text": content})

@@ -942,3 +942,52 @@ def test_composite_quality_tier_uses_unrounded_value_not_display_rounding():
     assert quality_to_raw_power(round(summary.quality, 1)) == 10  # what rounding would give
     assert summary.raw_power == 9  # unrounded 93.96 keeps tier 9
     assert quality_to_raw_power(93.96) == 9
+
+
+def test_exact_boundary_fixture_emits_power_ten_not_nine():
+    # 966/1000 agent_loop, 951/1000 coding, 935/1000 tool_use, 824/1000 math
+    # → exact weighted Quality 94 → Power 10 (not float-undershoot tier 9).
+    areas = {
+        "agent_loop": [966, 1000],
+        "coding": [951, 1000],
+        "tool_use": [935, 1000],
+        "math": [824, 1000],
+    }
+    summary = summarize_group(areas)
+    assert summary.raw_power == 10
+    patch = build_patch(
+        "boundary-x",
+        quality=summary.quality,
+        benchmarks=summary.benchmarks,
+        catalog_version="2026-12-14",
+        axes_present=summary.axes_present,
+        quality_raw=summary.quality_raw,
+        benchmarks_raw=summary.benchmarks_raw,
+    )
+    assert patch["power"] == 10
+
+
+def test_weak_axis_reason_never_renders_sixty_when_below_threshold():
+    from fizbench.calibrate import _format_weak_axis_pct, _weak_core_axis_failures
+
+    pct = 59.99999
+    assert _format_weak_axis_pct(pct) != "60"
+    assert "60% < 60%" not in ", ".join(
+        f"{area} {_format_weak_axis_pct(val)}% < 60%"
+        for area, val in _weak_core_axis_failures({"coding": pct})
+    )
+
+
+def test_build_patch_rounds_display_benchmarks_while_thresholds_use_raw():
+    patch = build_patch(
+        "m",
+        quality=90.0,
+        benchmarks={"coding": 59.96, "agent_loop": 100.0, "tool_use": 100.0},
+        catalog_version="2026-12-14",
+        axes_present=3,
+        quality_raw=90.0,
+        benchmarks_raw={"coding": 59.96, "agent_loop": 100.0, "tool_use": 100.0},
+    )
+    assert patch["power_provenance"]["benchmarks"]["coding"] == 60.0
+    assert patch["power"] == 6
+    assert "coding 59.96% < 60%" in patch["power_provenance"]["override_reason"]

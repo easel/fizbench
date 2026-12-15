@@ -47,6 +47,8 @@ ACCEPTED_AT_FIRST_REVIEW_VALUES = frozenset({"yes", "no", "na"})
 FAILURE_REASON_VALUES = frozenset(
     {
         "context_out",
+        "timeout",
+        "rate_limit",
         "no_slot_or_router_error",
         "stopped_without_edit",
         "wrong_result_at_review",

@@ -35,6 +35,8 @@ import types
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from fizbench.areas.code_exec import grade_code_exec
 from fizbench.areas.forge import run_forge_area
 from fizbench.calibrate import aggregate_results, load_rows
@@ -553,7 +555,7 @@ def test_classify_phase2_failure_splits_grading_misses_from_infra() -> None:
     # Genuine infrastructure failures stay failed/na with mapped reasons.
     assert _classify_phase2_failure(
         {"error": "TimeoutError: The read operation timed out", "http_status": None}
-    ) == ("failed", "other")
+    ) == ("failed", "timeout")
     assert _classify_phase2_failure(
         {"error": "ConnectionRefusedError: [Errno 61] Connection refused", "http_status": None}
     ) == ("failed", "other")
@@ -565,7 +567,7 @@ def test_classify_phase2_failure_splits_grading_misses_from_infra() -> None:
     ) == ("failed", "no_slot_or_router_error")
     assert _classify_phase2_failure({"error": "rate limit exceeded", "http_status": 429}) == (
         "failed",
-        "no_slot_or_router_error",
+        "rate_limit",
     )
 
 
@@ -605,7 +607,7 @@ def test_phase2_export_transport_timeout_failures_stay_failed_na(tmp_path) -> No
     assert [
         (r["outcome"], r["accepted_at_first_review"], r["failure_reason"]) for r in csv_rows
     ] == [
-        ("failed", "na", "other"),
+        ("failed", "na", "timeout"),
         ("failed", "na", "other"),
         ("rejected", "no", "test_or_ci_failure"),
     ]
@@ -616,10 +618,16 @@ def test_resolved_thinking_style_helper_prefers_row_carried_value() -> None:
     # actually carried, not the raw --thinking-style request (often "auto").
     assert (
         _resolved_thinking_style([{"thinking_style": "qwen"}, {"thinking_style": "openai"}], "auto")
-        == "qwen"
+        == "mixed"
     )
     assert _resolved_thinking_style([], "auto") == "auto"
     assert _resolved_thinking_style([{"thinking_style": ""}, {}], "openai") == "openai"
+    assert (
+        _resolved_thinking_style(
+            [{"thinking_style": "openai"}, {"thinking_style": "openai"}], "auto"
+        )
+        == "openai"
+    )
 
 
 def test_phase2_export_metadata_records_resolved_style(tmp_path) -> None:
@@ -671,10 +679,11 @@ def test_forge_anthropic_recorder_sends_thinking_params(monkeypatch) -> None:
 
     class FakeAnthropicClient:
         def __init__(self, api_key, base_url, model, max_tokens, timeout):
+            self.max_tokens = max_tokens
             self._client = types.SimpleNamespace(messages=types.SimpleNamespace(create=fake_create))
 
         def _build_kwargs(self, messages, tools, passthrough, inbound_anthropic_body):
-            return {"model": "claude-test", "messages": messages, "max_tokens": 64}
+            return {"model": "claude-test", "messages": messages, "max_tokens": self.max_tokens}
 
     class FakeTextResponse:
         def __init__(self, content: str) -> None:
@@ -732,26 +741,30 @@ def test_forge_anthropic_recorder_sends_thinking_params(monkeypatch) -> None:
     common = dict(
         url="https://api.anthropic.com",
         model="claude-test",
-        max_tokens=64,
+        max_tokens=4096,
         timeout_s=10,
         auth_header="",
         transport="anthropic",
     )
 
-    # think=True -> enabled block; think=False -> disabled block (distinct wire).
+    # think=True -> enabled block with valid default budget; think=False -> disabled.
     captured.clear()
     _rows_on, summary_on = run_forge_area(**common, think=True, max_cases=1)
     assert summary_on["n_pass"] == 1
-    assert captured[-1]["thinking"] == {"type": "enabled"}
+    assert summary_on["thinking_style"] == "anthropic"
+    assert _rows_on[0]["thinking_style"] == "anthropic"
+    budget = captured[-1]["thinking"]["budget_tokens"]
+    assert 1024 <= budget < 4096
+    assert captured[-1]["thinking"]["type"] == "enabled"
 
     captured.clear()
     run_forge_area(**common, think=False, max_cases=1)
     assert captured[-1]["thinking"] == {"type": "disabled"}
 
-    # --thinking-budget-tokens rides inside the enabled block.
+    # --thinking-budget-tokens rides inside the enabled block when valid.
     captured.clear()
-    run_forge_area(**common, think=True, thinking_budget_tokens=512, max_cases=1)
-    assert captured[-1]["thinking"] == {"type": "enabled", "budget_tokens": 512}
+    run_forge_area(**common, think=True, thinking_budget_tokens=2048, max_cases=1)
+    assert captured[-1]["thinking"] == {"type": "enabled", "budget_tokens": 2048}
 
     # Resolved "off" omits every thinking parameter.
     captured.clear()
@@ -832,3 +845,225 @@ def test_cli_sweep_forge_entry_threads_reasoning_effort(mock_openai_server, tmp_
     # Both areas' wire traffic carries the explicit effort: the sweep entry
     # threads it into run_forge_area exactly like single-area dispatch.
     assert all(rec["body"].get("reasoning_effort") == "medium" for rec in posts)
+
+
+# ---------------------------------------------------------------------------
+# L. Item 152 sol R2 — Anthropic budget validation + wire style + multiturn
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_anthropic_thinking_budget_validation() -> None:
+    from fizbench._thinking import resolve_anthropic_thinking_budget
+
+    default = resolve_anthropic_thinking_budget(4096, None, think=True)
+    assert 1024 <= default < 4096
+
+    with pytest.raises(ValueError, match="max_tokens > 1024"):
+        resolve_anthropic_thinking_budget(1024, None, think=True)
+
+    with pytest.raises(ValueError, match="budget_tokens >= 1024"):
+        resolve_anthropic_thinking_budget(4096, 512, think=True)
+
+    with pytest.raises(ValueError, match="budget_tokens < max_tokens"):
+        resolve_anthropic_thinking_budget(4096, 4096, think=True)
+
+
+def test_forge_anthropic_native_wire_style_not_qwen_label(monkeypatch) -> None:
+    captured: list[dict] = []
+
+    class FakeResponse:
+        def __init__(self) -> None:
+            self.usage = types.SimpleNamespace(input_tokens=1, output_tokens=1)
+            self.content = [types.SimpleNamespace(type="text", text="ok")]
+            self.stop_reason = "end_turn"
+
+    async def fake_create(**kwargs):
+        captured.append(kwargs)
+        return FakeResponse()
+
+    class FakeAnthropicClient:
+        def __init__(self, api_key, base_url, model, max_tokens, timeout):
+            self.max_tokens = max_tokens
+            self._client = types.SimpleNamespace(messages=types.SimpleNamespace(create=fake_create))
+
+        def _build_kwargs(self, messages, tools, passthrough, inbound_anthropic_body):
+            return {"model": "claude-test", "messages": messages, "max_tokens": self.max_tokens}
+
+    _install_forge_anthropic_doubles(monkeypatch, FakeAnthropicClient)
+
+    common = dict(
+        url="https://api.anthropic.com",
+        model="claude-test",
+        max_tokens=4096,
+        timeout_s=10,
+        auth_header="",
+        transport="anthropic",
+        think=True,
+        max_cases=1,
+    )
+    for style in ("qwen", "auto", "openai"):
+        rows, summary = run_forge_area(**common, thinking_style=style)
+        assert summary["thinking_style"] == "anthropic"
+        assert rows[0]["thinking_style"] == "anthropic"
+
+
+def test_forge_anthropic_multiturn_injects_thinking_blocks_for_turn_two(monkeypatch) -> None:
+    """Turn-2 Anthropic rebuild must carry signed thinking blocks from turn 1."""
+    from fizbench.areas.forge import (
+        _anthropic_blocks_from_response,
+        _inject_anthropic_thinking_blocks,
+    )
+
+    signed = [
+        {"type": "thinking", "thinking": "signed reasoning", "signature": "sig_abc"},
+        {"type": "redacted_thinking", "data": "opaque"},
+    ]
+    blocks_log = [signed]
+    turn2_messages = [
+        {"role": "user", "content": "go"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "toolu_1",
+                    "type": "function",
+                    "function": {"name": "ping", "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "toolu_1", "content": "pong"},
+    ]
+    patched = _inject_anthropic_thinking_blocks(turn2_messages, blocks_log)
+    assistant = patched[1]
+    assert assistant["anthropic_content_blocks"] == signed
+
+    class FakeThinkingBlock:
+        def __init__(self, btype: str) -> None:
+            self.type = btype
+            self.thinking = "signed reasoning"
+            self.signature = "sig_abc"
+            self.data = "opaque"
+
+    class FakeResponse:
+        content = [
+            FakeThinkingBlock("thinking"),
+            FakeThinkingBlock("redacted_thinking"),
+            types.SimpleNamespace(type="tool_use", name="ping", input={}),
+        ]
+
+    extracted = _anthropic_blocks_from_response(FakeResponse())
+    assert extracted[0]["signature"] == "sig_abc"
+    assert extracted[1]["type"] == "redacted_thinking"
+
+
+def _install_forge_anthropic_doubles(monkeypatch, fake_client_cls) -> None:
+    class FakeAPIError(Exception):
+        pass
+
+    class FakeTextResponse:
+        def __init__(self, content: str) -> None:
+            self.content = content
+
+    class FakeToolCall:
+        pass
+
+    class FakeBackendError(Exception):
+        pass
+
+    class FakeRunResult:
+        error_type = None
+
+    class FakeEvalConfig:
+        pass
+
+    class FakeScenario:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.tags = ["t"]
+
+    async def fake_run_scenario(client, sc, cfg):
+        await client.send([{"role": "user", "content": sc.name}])
+        return FakeRunResult()
+
+    fake_anthropic = types.ModuleType("anthropic")
+    fake_anthropic.APIError = FakeAPIError  # type: ignore[attr-defined]
+    fake_forge_clients = types.ModuleType("forge_eval._forge.clients.anthropic")
+    fake_forge_clients.AnthropicClient = fake_client_cls  # type: ignore[attr-defined]
+    fake_forge_workflow = types.ModuleType("forge_eval._forge.core.workflow")
+    fake_forge_workflow.TextResponse = FakeTextResponse  # type: ignore[attr-defined]
+    fake_forge_workflow.ToolCall = FakeToolCall  # type: ignore[attr-defined]
+    fake_forge_errors = types.ModuleType("forge_eval._forge.errors")
+    fake_forge_errors.BackendError = FakeBackendError  # type: ignore[attr-defined]
+    fake_eval_runner = types.ModuleType("forge_eval.eval_runner")
+    fake_eval_runner.ALL_SCENARIOS = [FakeScenario("sc_one")]  # type: ignore[attr-defined]
+    fake_eval_runner.EvalConfig = FakeEvalConfig  # type: ignore[attr-defined]
+    fake_eval_runner.RunResult = FakeRunResult  # type: ignore[attr-defined]
+    fake_eval_runner.run_scenario = fake_run_scenario  # type: ignore[attr-defined]
+
+    for mod_name, mod_obj in (
+        ("anthropic", fake_anthropic),
+        ("forge_eval", types.ModuleType("forge_eval")),
+        ("forge_eval._forge", types.ModuleType("forge_eval._forge")),
+        ("forge_eval._forge.clients", types.ModuleType("forge_eval._forge.clients")),
+        ("forge_eval._forge.clients.anthropic", fake_forge_clients),
+        ("forge_eval._forge.core", types.ModuleType("forge_eval._forge.core")),
+        ("forge_eval._forge.core.workflow", fake_forge_workflow),
+        ("forge_eval._forge.errors", fake_forge_errors),
+        ("forge_eval.eval_runner", fake_eval_runner),
+    ):
+        monkeypatch.setitem(sys.modules, mod_name, mod_obj)
+
+
+# ---------------------------------------------------------------------------
+# M. Item 152 sol R2 — failure_origin infra vs grading reproducers
+# ---------------------------------------------------------------------------
+
+
+def test_classify_phase2_failure_quota_tool_name_is_grading_not_infra() -> None:
+    err = "ToolArgParseError: tool 'quota' arguments must decode to an object"
+    row = {"error": err, "http_status": 200, "failure_origin": "grading"}
+    assert _classify_phase2_failure(row) == ("rejected", "test_or_ci_failure")
+
+
+def test_classify_phase2_failure_streaming_timeout_with_http_200_is_infra() -> None:
+    row = {
+        "error": "TimeoutError: timed out",
+        "http_status": 200,
+        "failure_origin": "infra",
+    }
+    assert _classify_phase2_failure(row) == ("failed", "timeout")
+
+
+def test_classify_phase2_failure_http_401_stays_infra_even_with_grading_markers() -> None:
+    row = {
+        "error": "HTTP 401: MissingExpectedToolCalls in body",
+        "http_status": 401,
+    }
+    assert _classify_phase2_failure(row) == ("failed", "no_slot_or_router_error")
+
+
+def test_phase2_export_streaming_timeout_exports_failed_na(tmp_path) -> None:
+    args = SimpleNamespace(
+        name=None,
+        url="http://host:18440",
+        model="mock-model",
+        results_csv=tmp_path / "r.csv",
+        results_envelope=None,
+        thinking_style="auto",
+    )
+    rows = [
+        {
+            "pass": False,
+            "error": "TimeoutError: timed out",
+            "http_status": 200,
+            "wall_seconds": 2.0,
+            "failure_origin": "infra",
+        }
+    ]
+    _phase2_export(args, area="code-exec", rows=rows, think=True)
+    with (tmp_path / "r.csv").open(newline="") as fh:
+        row = next(csv.DictReader(fh))
+    assert row["outcome"] == "failed"
+    assert row["accepted_at_first_review"] == "na"
+    assert row["failure_reason"] == "timeout"

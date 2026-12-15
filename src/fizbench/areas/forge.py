@@ -30,7 +30,11 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from fizbench._thinking import apply_thinking_style, resolve_thinking_style
+from fizbench._thinking import (
+    apply_thinking_style,
+    resolve_anthropic_thinking_budget,
+    resolve_thinking_style,
+)
 from fizbench._urls import normalize_base_url
 from fizbench.runner import _extract_timings, extract_token_details
 
@@ -554,6 +558,74 @@ def _parse_openai_tool_calls(
     return [], False
 
 
+def _native_anthropic_wire_style(resolved_style: str) -> str:
+    """Style label for rows/summary when the native Anthropic wire sends ``thinking``."""
+    return "anthropic" if resolved_style != "off" else "off"
+
+
+def _anthropic_blocks_from_response(response: Any) -> list[dict[str, Any]]:
+    """Extract signed ``thinking`` / ``redacted_thinking`` blocks unchanged."""
+    blocks: list[dict[str, Any]] = []
+    for block in getattr(response, "content", None) or []:
+        btype = getattr(block, "type", None)
+        if btype == "thinking":
+            entry: dict[str, Any] = {
+                "type": "thinking",
+                "thinking": getattr(block, "thinking", ""),
+            }
+            signature = getattr(block, "signature", None)
+            if signature is not None:
+                entry["signature"] = signature
+            blocks.append(entry)
+        elif btype == "redacted_thinking":
+            blocks.append(
+                {
+                    "type": "redacted_thinking",
+                    "data": getattr(block, "data", ""),
+                }
+            )
+    return blocks
+
+
+def _inject_anthropic_thinking_blocks(
+    messages: list[dict[str, Any]],
+    blocks_log: list[list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """Attach prior-turn Anthropic thinking blocks before tool-call reconstruction."""
+    if not blocks_log:
+        return messages
+    enriched: list[dict[str, Any]] = []
+    tool_turn_idx = 0
+    for msg in messages:
+        patched = dict(msg)
+        if (
+            msg.get("role") == "assistant"
+            and msg.get("tool_calls")
+            and tool_turn_idx < len(blocks_log)
+        ):
+            prior = blocks_log[tool_turn_idx]
+            if prior:
+                patched["anthropic_content_blocks"] = prior
+            tool_turn_idx += 1
+        enriched.append(patched)
+    return enriched
+
+
+def _forge_row_failure_origin(err: str | None, http_status: int | None) -> str | None:
+    if not err:
+        return None
+    err_s = str(err)
+    if "ToolArgParseError" in err_s:
+        return "grading"
+    if isinstance(http_status, int) and http_status != 200:
+        return "infra"
+    if err_s.startswith(("TimeoutError", "URLError", "ConnectionError", "OSError")):
+        return "infra"
+    if isinstance(http_status, int) and http_status == 200:
+        return "grading"
+    return None
+
+
 def _run_stdlib_openai_forge(
     *,
     url: str,
@@ -745,29 +817,32 @@ def _run_stdlib_openai_forge(
             n_pass += 1
 
         agg = _aggregate_forge_telemetry(iterations)
-        rows.append(
-            {
-                "case_id": sc["name"],
-                "source": "forge-openai",
-                "kind": "forge-scenario",
-                "transport": "openai",
-                "think": bool(think),
-                "thinking_style": thinking_style,
+        last_status = iterations[-1].get("http_status") if iterations else None
+        failure_origin = _forge_row_failure_origin(err, last_status)
+        row_out: dict[str, Any] = {
+            "case_id": sc["name"],
+            "source": "forge-openai",
+            "kind": "forge-scenario",
+            "transport": "openai",
+            "think": bool(think),
+            "thinking_style": thinking_style,
+            "pass": ok,
+            "graded": {
                 "pass": ok,
-                "graded": {
-                    "pass": ok,
-                    "given": "ok" if ok else (err or "failed"),
-                    "correct": "no error_type",
-                    "status": "passed" if ok else "failed",
-                },
-                "wall_seconds": wall,
-                "iterations": iterations,
-                **agg,
-                "error": err,
-                "http_status": iterations[-1].get("http_status") if iterations else None,
-                "finish_reason": iterations[-1].get("finish_reason") if iterations else None,
-            }
-        )
+                "given": "ok" if ok else (err or "failed"),
+                "correct": "no error_type",
+                "status": "passed" if ok else "failed",
+            },
+            "wall_seconds": wall,
+            "iterations": iterations,
+            **agg,
+            "error": err,
+            "http_status": last_status,
+            "finish_reason": iterations[-1].get("finish_reason") if iterations else None,
+        }
+        if failure_origin is not None:
+            row_out["failure_origin"] = failure_origin
+        rows.append(row_out)
 
     return rows, {
         "n_scenarios": len(rows),
@@ -1409,6 +1484,14 @@ def run_forge_area(
         # ``Bearer `` if the caller used --auth-env.
         api_key = auth_header.removeprefix("Bearer ").strip() or "dummy"
 
+    wire_style = _native_anthropic_wire_style(resolved_style)
+    if resolved_style != "off" and bool(think):
+        resolve_anthropic_thinking_budget(
+            max_tokens,
+            thinking_budget_tokens,
+            think=True,
+        )
+
     # ── Recording client ──────────────────────────────────────────────
     class _RecordingAnthropicClient(AnthropicClient):  # type: ignore[misc, valid-type]
         """AnthropicClient that records every send() into iteration_log."""
@@ -1436,9 +1519,11 @@ def run_forge_area(
             self._thinking_style = thinking_style
             self._reasoning_effort = reasoning_effort
             self._thinking_budget_tokens = thinking_budget_tokens
+            self._thinking_blocks_log: list[list[dict[str, Any]]] = []
 
         def reset_log(self) -> None:
             self.iteration_log.clear()
+            self._thinking_blocks_log.clear()
 
         def _build_kwargs(  # type: ignore[override]
             self,
@@ -1447,14 +1532,20 @@ def run_forge_area(
             passthrough: dict[str, Any] | None = None,
             inbound_anthropic_body: dict[str, Any] | None = None,
         ) -> dict[str, Any]:
-            kwargs = super()._build_kwargs(messages, tools, passthrough, inbound_anthropic_body)
+            patched = _inject_anthropic_thinking_blocks(messages, self._thinking_blocks_log)
+            kwargs = super()._build_kwargs(patched, tools, passthrough, inbound_anthropic_body)
             # Mirrors _thinking.apply_thinking_style(style="anthropic"):
             # ``enabled``/``disabled`` blocks, budget_tokens only when thinking
             # is enabled, nothing at all under the ``off`` style.
             if self._thinking_style != "off":
                 block: dict[str, Any] = {"type": "enabled" if self._think else "disabled"}
-                if self._think and self._thinking_budget_tokens is not None:
-                    block["budget_tokens"] = int(self._thinking_budget_tokens)
+                if self._think:
+                    budget = resolve_anthropic_thinking_budget(
+                        self.max_tokens,
+                        self._thinking_budget_tokens,
+                        think=True,
+                    )
+                    block["budget_tokens"] = budget
                 kwargs["thinking"] = block
             return kwargs
 
@@ -1572,6 +1663,10 @@ def run_forge_area(
                 record["output"] = text_join
             record["tool_calls"] = tool_calls_out
 
+            thinking_blocks = _anthropic_blocks_from_response(response)
+            if thinking_blocks:
+                self._thinking_blocks_log.append(thinking_blocks)
+
             self.iteration_log.append(record)
 
             # Build a forge-native LLMResponse. The contract
@@ -1631,7 +1726,7 @@ def run_forge_area(
             "pass_rate": 0.0,
             "transport": "anthropic",
             "think": bool(think),
-            "thinking_style": resolved_style,
+            "thinking_style": wire_style,
             "wall_seconds": 0.0,
         }
 
@@ -1673,33 +1768,37 @@ def run_forge_area(
             n_pass += 1
         iterations = list(client.iteration_log)
         agg = _aggregate_forge_telemetry(iterations)
-        rows.append(
-            {
-                "case_id": sc.name,
-                "source": "forge",
-                "kind": "forge-scenario",
-                "think": bool(think),
-                "thinking_style": resolved_style,
+        err_val = err or (res and res.error_type)
+        last_status = iterations[-1].get("http_status") if iterations else None
+        failure_origin = _forge_row_failure_origin(str(err_val) if err_val else None, last_status)
+        anthropic_row: dict[str, Any] = {
+            "case_id": sc.name,
+            "source": "forge",
+            "kind": "forge-scenario",
+            "think": bool(think),
+            "thinking_style": wire_style,
+            "pass": graded_pass,
+            "graded": {
                 "pass": graded_pass,
-                "graded": {
-                    "pass": graded_pass,
-                    "given": getattr(res, "error_type", None) or "ok",
-                    "correct": "no error_type",
-                    "status": "passed" if graded_pass else "failed",
-                },
-                "wall_seconds": wall,
-                "iterations": iterations,
-                **agg,
-                "error": err or (res and res.error_type),
-                # Surface the actual final-iteration status/finish, not a
-                # pass/fail-derived synthesis — a 200 response that fails
-                # grading is still HTTP 200, and a ``length`` finish on
-                # the last turn must not be erased by the assumption that
-                # the run ended on ``tool_calls``/``stop``.
-                "http_status": iterations[-1].get("http_status") if iterations else None,
-                "finish_reason": iterations[-1].get("finish_reason") if iterations else None,
-            }
-        )
+                "given": getattr(res, "error_type", None) or "ok",
+                "correct": "no error_type",
+                "status": "passed" if graded_pass else "failed",
+            },
+            "wall_seconds": wall,
+            "iterations": iterations,
+            **agg,
+            "error": err_val,
+            # Surface the actual final-iteration status/finish, not a
+            # pass/fail-derived synthesis — a 200 response that fails
+            # grading is still HTTP 200, and a ``length`` finish on
+            # the last turn must not be erased by the assumption that
+            # the run ended on ``tool_calls``/``stop``.
+            "http_status": last_status,
+            "finish_reason": iterations[-1].get("finish_reason") if iterations else None,
+        }
+        if failure_origin is not None:
+            anthropic_row["failure_origin"] = failure_origin
+        rows.append(anthropic_row)
 
     return rows, {
         "n_scenarios": len(rows),
@@ -1707,6 +1806,6 @@ def run_forge_area(
         "pass_rate": 100 * n_pass / len(rows) if rows else 0.0,
         "transport": "anthropic",
         "think": bool(think),
-        "thinking_style": resolved_style,
+        "thinking_style": wire_style,
         "wall_seconds": round(sum(float(r.get("wall_seconds") or 0.0) for r in rows), 3),
     }
