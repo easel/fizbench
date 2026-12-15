@@ -27,6 +27,7 @@ from fizbench._preflight import (
     resolve_model,  # noqa: F401  re-exported for back-compat (tests import from cli)
 )
 from fizbench._thinking import verify_thinking_control
+from fizbench._urls import normalize_base_url
 from fizbench.areas import (
     agent,
     agent_recorded,
@@ -208,7 +209,11 @@ def _phase2_export(
             review_rounds = 0
         else:
             outcome, failure_reason = _classify_phase2_failure(r)
-            accepted_first = "no"
+            # result-schema convention (same as adapters.run_adapter_row):
+            # an infra failure never reached review at all -> "na"; a row
+            # that completed the round-trip but graded wrong was rejected
+            # at review -> "no".
+            accepted_first = "na" if outcome == "failed" else "no"
             review_rounds = 0
         csv_rows.append(
             {
@@ -276,28 +281,56 @@ def _phase2_export(
         print(f"[fizbench] wrote {m}-record envelope to {args.results_envelope}", flush=True)
 
 
-def _warn_phase2_scope(args: argparse.Namespace, where: str) -> None:
+# Phase 2B scope flags, as (cli name, argparse attribute) pairs. Callers pass
+# the subset a given dispatch path genuinely ignores so the warning never
+# lists flags that DO apply (item 152 P4A-1 residual R2).
+_PHASE2_SCOPE_FLAGS: tuple[tuple[str, str], ...] = (
+    ("--profile", "profile"),
+    ("--max-wall-seconds", "max_wall_seconds"),
+    ("--max-cases", "max_cases"),
+    ("--max-total-tokens", "max_total_tokens"),
+    ("--resume", "resume"),
+    ("--results-csv", "results_csv"),
+    ("--results-envelope", "results_envelope"),
+)
+
+# ``--parallel > 1`` still honors --profile / --results-csv / --results-envelope
+# (exports run after the pool drains); only mid-run budget + resume
+# enforcement is skipped.
+_PARALLEL_IGNORED_FLAGS: tuple[tuple[str, str], ...] = (
+    ("--max-wall-seconds", "max_wall_seconds"),
+    ("--max-cases", "max_cases"),
+    ("--max-total-tokens", "max_total_tokens"),
+    ("--resume", "resume"),
+)
+
+# Forge honors --max-cases and the result exports since P4A-1; wall/token
+# budgets and resume checkpoints remain standard-run-only. --profile is NOT
+# listed: it flows through resolve_case_selection -> --questions into the
+# scenario slice before any area dispatch.
+_FORGE_IGNORED_FLAGS: tuple[tuple[str, str], ...] = (
+    ("--max-wall-seconds", "max_wall_seconds"),
+    ("--max-total-tokens", "max_total_tokens"),
+    ("--resume", "resume"),
+)
+
+
+def _warn_phase2_scope(
+    args: argparse.Namespace,
+    where: str,
+    *,
+    ignored: tuple[tuple[str, str], ...] = _PHASE2_SCOPE_FLAGS,
+) -> None:
     """Note on stderr when Phase 2B flags are set outside the supported path.
 
-    Budget/resume/checkpoint/export wiring currently covers standard
-    single-area sequential runs; sweeps, the forked forge / agent_recorded
-    runners, and ``--parallel > 1`` ignore these flags for now (Phase 3
-    follow-up). Warn rather than fail silently so an operator does not think
-    caps were enforced.
+    ``ignored`` lists the ``(flag, attribute)`` pairs the caller's dispatch
+    path genuinely drops; anything outside that subset still applies and must
+    not be warned about (residual R2 — an operator should not think caps were
+    enforced, nor that exports were skipped). Sweeps and agent_recorded still
+    ignore the full flag set (Phase 3 follow-up). Warn rather than fail
+    silently so an operator does not think caps were enforced.
     """
-    active = [
-        name
-        for name, value in (
-            ("--profile", getattr(args, "profile", None)),
-            ("--max-wall-seconds", getattr(args, "max_wall_seconds", None)),
-            ("--max-cases", getattr(args, "max_cases", None)),
-            ("--max-total-tokens", getattr(args, "max_total_tokens", None)),
-            ("--resume", getattr(args, "resume", None)),
-            ("--results-csv", getattr(args, "results_csv", None)),
-            ("--results-envelope", getattr(args, "results_envelope", None)),
-        )
-        if value is not None
-    ]
+    active = [name for name, attr in ignored if getattr(args, attr, None) is not None]
     if active:
         print(
             f"[fizbench] note: {', '.join(active)} apply to standard single-area "
@@ -743,7 +776,11 @@ def main() -> int:
         "--json-out",
         type=Path,
         default=None,
-        help="Write the per-case rows as a JSON array to this path.",
+        help=(
+            "Write the run result object to this path: top-level summary "
+            "(area, model, think, pass rate, telemetry totals) plus a "
+            "'rows' array with one entry per case."
+        ),
     )
     ap.add_argument(
         "--longctx-tier",
@@ -899,7 +936,7 @@ def main() -> int:
         _chosen, models = list_models(args.url, auth_header=auth_header)
         if not models:
             print(
-                f"no models exposed at {args.url.rstrip('/')}/v1/models",
+                f"no models exposed at {normalize_base_url(args.url)}/v1/models",
                 file=sys.stderr,
                 flush=True,
             )
@@ -1165,9 +1202,17 @@ def main() -> int:
     if args.area == "forge":
         from fizbench.areas.forge import run_forge_area
 
-        _warn_phase2_scope(args, "forge")
+        # forge honors --max-cases + the result exports (P4A-1); wall/token
+        # budgets and resume remain standard-run-only. --profile already flow
+        # through resolve_case_selection -> questions above.
+        _warn_phase2_scope(args, "forge", ignored=_FORGE_IGNORED_FLAGS)
 
         max_tokens = args.max_tokens if args.max_tokens is not None else 4096
+        # Forge has no AREAS entry (it owns its runner); the historical
+        # behavior is thinking off unless explicitly requested. Explicit
+        # --think / --no-think now apply uniformly across areas (P4A-1).
+        think = args.think if args.think is not None else False
+        thinking_style = getattr(args, "thinking_style", "auto")
         try:
             auth_header = _resolve_auth_header(args, on_empty="error")
         except _AuthEnvEmpty as e:
@@ -1182,6 +1227,9 @@ def main() -> int:
             names=None,
             questions=args.questions,
             transport=getattr(args, "forge_transport", "auto"),
+            think=think,
+            thinking_style=thinking_style,
+            max_cases=args.max_cases,
         )
         for idx, r in enumerate(rows, start=1):
             verdict = "PASS" if r.get("pass") else "FAIL"
@@ -1193,7 +1241,7 @@ def main() -> int:
             )
         print(
             f"\n[fizbench] forge pass_rate={summary['pass_rate']:.2f}% "
-            f"({summary['n_pass']}/{summary['n_scenarios']})",
+            f"({summary['n_pass']}/{summary['n_scenarios']}) think={think}",
             flush=True,
         )
         if args.json_out:
@@ -1207,6 +1255,8 @@ def main() -> int:
                 rows=rows,
             )
             print(f"[fizbench] wrote {len(rows)} rows to {args.json_out}", flush=True)
+        if args.results_csv is not None or args.results_envelope is not None:
+            _phase2_export(args, area="forge", rows=rows, think=think)
         return 0
 
     cfg = AREAS[args.area]
@@ -1334,6 +1384,7 @@ def main() -> int:
             _warn_phase2_scope(
                 args,
                 f"--parallel={args.parallel} runs (budget/resume ignored)",
+                ignored=_PARALLEL_IGNORED_FLAGS,
             )
         # Parallel runner: stateless HTTP gateways (OpenRouter etc.) can
         # serve many concurrent requests. Local single-GPU servers just

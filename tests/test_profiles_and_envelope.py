@@ -429,7 +429,11 @@ def test_cli_export_writes_csv_and_envelope(mock_openai_server, tmp_path):
         assert row[i_rounds] == "0"
         if row[i_afry] == "yes":
             assert row[i_outcome] == "accepted"
-        if row[i_outcome] != "accepted":
+        if row[i_outcome] == "failed":
+            # R1 (item 152 P4A-1): an infra failure never reached review,
+            # so accepted_at_first_review is "na" rather than "no".
+            assert row[i_afry] == "na"
+        if row[i_outcome] not in {"accepted", "failed"}:
             assert row[i_afry] == "no"
             assert row[i_reason] in {
                 "context_out",

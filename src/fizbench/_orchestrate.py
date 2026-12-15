@@ -50,6 +50,7 @@ def _run_forge_area_to_dir(
     max_tokens: int | None,
     questions: int | None,
     transport: str = "auto",
+    think: bool | None = None,
 ) -> dict[str, Any] | None:
     """Drive the forge area + write ``<out_root>/forge.json``.
 
@@ -60,8 +61,12 @@ def _run_forge_area_to_dir(
     from fizbench.areas.forge import run_forge_area
 
     max_tokens_forge = max_tokens if max_tokens is not None else 4096
+    # Forge has no AREAS entry; explicit --think/--no-think wins, default
+    # off — same resolution as the single-area CLI path (P4A-1).
+    chosen_think = think if think is not None else False
     print(
-        f"\n[fizbench] === area=forge max_tokens={max_tokens_forge} transport={transport} ===",
+        f"\n[fizbench] === area=forge max_tokens={max_tokens_forge} "
+        f"transport={transport} think={chosen_think} ===",
         flush=True,
     )
     try:
@@ -73,6 +78,7 @@ def _run_forge_area_to_dir(
             auth_header=auth_header,
             questions=questions,
             transport=transport,
+            think=chosen_think,
         )
     except SystemExit as exc:
         print(f"[fizbench] forge: {exc}", file=sys.stderr, flush=True)
@@ -509,6 +515,7 @@ def _run_sweep(args) -> int:
                 max_tokens=args.max_tokens,
                 questions=args.questions,
                 transport=getattr(args, "forge_transport", "auto"),
+                think=args.think,
             )
             if row is not None:
                 summary_areas.append(row)

@@ -30,6 +30,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from fizbench._thinking import apply_thinking_style, resolve_thinking_style
+from fizbench._urls import normalize_base_url
 from fizbench.runner import _extract_timings, extract_token_details
 
 # Pattern for ``call:<verb>{`` openers. The verb part allows snake_case,
@@ -419,8 +421,17 @@ def _openai_post_chat(
     max_tokens: int,
     timeout_s: int,
     auth_header: str,
+    think: bool = False,
+    thinking_style: str | None = None,
 ) -> tuple[dict[str, Any], int, float]:
-    """POST one OpenAI ``/v1/chat/completions`` turn via stdlib urllib."""
+    """POST one OpenAI ``/v1/chat/completions`` turn via stdlib urllib.
+
+    ``thinking_style`` carries the *resolved* wire style (``openai``,
+    ``anthropic``, ``qwen``, or ``off``); when given, the single
+    provider-appropriate thinking parameter is attached exactly like
+    :func:`fizbench.runner.run_case` does, so explicit ``--think`` /
+    ``--no-think`` behaves identically across areas (item 152 P4A-1).
+    """
     body: dict[str, Any] = {
         "model": model,
         "messages": messages,
@@ -430,13 +441,15 @@ def _openai_post_chat(
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
+    if thinking_style:
+        apply_thinking_style(body, style=thinking_style, think=think)
 
     headers = {"Content-Type": "application/json"}
     if auth_header:
         headers["Authorization"] = auth_header
 
     req = urllib.request.Request(
-        url.rstrip("/") + "/v1/chat/completions",
+        normalize_base_url(url) + "/v1/chat/completions",
         data=json.dumps(body).encode("utf-8"),
         headers=headers,
     )
@@ -540,6 +553,9 @@ def _run_stdlib_openai_forge(
     tags: list[str] | None = None,
     names: list[str] | None = None,
     questions: int | None = None,
+    think: bool = False,
+    thinking_style: str | None = None,
+    max_cases: int | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Run built-in multi-turn OpenAI tool-calling scenarios using stdlib only."""
     scenarios = _build_stdlib_forge_scenarios()
@@ -551,9 +567,22 @@ def _run_stdlib_openai_forge(
         scenarios = [s for s in scenarios if s["name"] in nameset]
     if questions:
         scenarios = scenarios[:questions]
+    if max_cases is not None:
+        # --max-cases on this sequential runner matches BudgetTracker
+        # semantics: stop before starting case N+1 == a deterministic
+        # leading slice of the (already filtered) scenario order.
+        scenarios = scenarios[:max_cases]
 
     if not scenarios:
-        return [], {"n_scenarios": 0, "n_pass": 0, "pass_rate": 0.0}
+        return [], {
+            "n_scenarios": 0,
+            "n_pass": 0,
+            "pass_rate": 0.0,
+            "transport": "openai",
+            "think": bool(think),
+            "thinking_style": thinking_style,
+            "wall_seconds": 0.0,
+        }
 
     rows: list[dict[str, Any]] = []
     n_pass = 0
@@ -599,6 +628,8 @@ def _run_stdlib_openai_forge(
                     max_tokens=max_tokens,
                     timeout_s=timeout_s,
                     auth_header=auth_header,
+                    think=think,
+                    thinking_style=thinking_style,
                 )
             except _OpenAIHTTPError as exc:
                 record["wall_s"] = exc.wall_s
@@ -705,6 +736,8 @@ def _run_stdlib_openai_forge(
                 "source": "forge-openai",
                 "kind": "forge-scenario",
                 "transport": "openai",
+                "think": bool(think),
+                "thinking_style": thinking_style,
                 "pass": ok,
                 "graded": {
                     "pass": ok,
@@ -726,6 +759,9 @@ def _run_stdlib_openai_forge(
         "n_pass": n_pass,
         "pass_rate": 100 * n_pass / len(rows) if rows else 0.0,
         "transport": "openai",
+        "think": bool(think),
+        "thinking_style": thinking_style,
+        "wall_seconds": round(sum(float(r.get("wall_seconds") or 0.0) for r in rows), 3),
     }
 
 
@@ -1054,6 +1090,9 @@ def run_forge_area(
     names: list[str] | None = None,
     questions: int | None = None,
     transport: str = "auto",
+    think: bool = False,
+    thinking_style: str = "auto",
+    max_cases: int | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Run forge tool-calling scenarios via OpenAI or Anthropic transport.
 
@@ -1062,8 +1101,16 @@ def run_forge_area(
     When ``forge_eval`` + ``pydantic`` are importable, the OpenAI transport can
     drive ``forge_eval``'s full scenario suite; otherwise it runs the stdlib-only
     multi-turn OpenAI scenarios cleanly.
+
+    ``think`` / ``thinking_style`` mirror the standard areas' ``--think`` /
+    ``--no-think`` / ``--thinking-style`` contract (item 152 P4A-1): the style
+    resolves once here and the resolved values ride along in every summary and
+    row so native JSON / CSV / envelope exports stay consistent. ``max_cases``
+    caps the scenario count deterministically (leading slice, matching
+    BudgetTracker's stop-before-next-case semantics on a sequential runner).
     """
     resolved_transport = _resolve_forge_transport(url, transport)
+    resolved_style = resolve_thinking_style(thinking_style, url=url, model_id=model)
     if resolved_transport == "openai":
         try:
             from forge_eval._forge.clients.base import (  # type: ignore[import-not-found]
@@ -1091,6 +1138,9 @@ def run_forge_area(
                 tags=tags,
                 names=names,
                 questions=questions,
+                think=bool(think),
+                thinking_style=resolved_style,
+                max_cases=max_cases,
             )
 
         import asyncio
@@ -1148,6 +1198,8 @@ def run_forge_area(
                         max_tokens=max_tokens,
                         timeout_s=timeout_s,
                         auth_header=auth_header,
+                        think=think,
+                        thinking_style=resolved_style,
                     )
                 except _OpenAIHTTPError as exc:
                     record["wall_s"] = exc.wall_s
@@ -1221,8 +1273,18 @@ def run_forge_area(
             scenarios = [s for s in scenarios if s.name in nameset]
         if questions:
             scenarios = scenarios[:questions]
+        if max_cases is not None:
+            scenarios = scenarios[:max_cases]
         if not scenarios:
-            return [], {"n_scenarios": 0, "n_pass": 0, "pass_rate": 0.0, "transport": "openai"}
+            return [], {
+                "n_scenarios": 0,
+                "n_pass": 0,
+                "pass_rate": 0.0,
+                "transport": "openai",
+                "think": bool(think),
+                "thinking_style": resolved_style,
+                "wall_seconds": 0.0,
+            }
 
         rows: list[dict[str, Any]] = []
         n_pass = 0
@@ -1249,6 +1311,8 @@ def run_forge_area(
                     "source": "forge-openai",
                     "kind": "forge-scenario",
                     "transport": "openai",
+                    "think": bool(think),
+                    "thinking_style": resolved_style,
                     "pass": graded_pass,
                     "graded": {
                         "pass": graded_pass,
@@ -1269,6 +1333,9 @@ def run_forge_area(
             "n_pass": n_pass,
             "pass_rate": 100 * n_pass / len(rows) if rows else 0.0,
             "transport": "openai",
+            "think": bool(think),
+            "thinking_style": resolved_style,
+            "wall_seconds": round(sum(float(r.get("wall_seconds") or 0.0) for r in rows), 3),
         }
 
     # Anthropic Messages SDK transport (optional [forge] extra).
@@ -1484,6 +1551,8 @@ def run_forge_area(
         scenarios = [s for s in scenarios if s.name in nameset]
     if questions:
         scenarios = scenarios[:questions]
+    if max_cases is not None:
+        scenarios = scenarios[:max_cases]
 
     if not scenarios:
         return [], {"n_scenarios": 0, "n_pass": 0, "pass_rate": 0.0}
@@ -1499,7 +1568,7 @@ def run_forge_area(
     def _build_client() -> _RecordingAnthropicClient:
         return _RecordingAnthropicClient(
             api_key=api_key,
-            base_url=url.rstrip("/"),
+            base_url=normalize_base_url(url),
             model=model,
             max_tokens=max_tokens,
             timeout=timeout_s,
@@ -1527,6 +1596,8 @@ def run_forge_area(
                 "case_id": sc.name,
                 "source": "forge",
                 "kind": "forge-scenario",
+                "think": bool(think),
+                "thinking_style": resolved_style,
                 "pass": graded_pass,
                 "graded": {
                     "pass": graded_pass,
@@ -1552,4 +1623,8 @@ def run_forge_area(
         "n_scenarios": len(rows),
         "n_pass": n_pass,
         "pass_rate": 100 * n_pass / len(rows) if rows else 0.0,
+        "transport": "anthropic",
+        "think": bool(think),
+        "thinking_style": resolved_style,
+        "wall_seconds": round(sum(float(r.get("wall_seconds") or 0.0) for r in rows), 3),
     }

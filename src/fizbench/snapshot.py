@@ -40,6 +40,7 @@ from typing import Any
 
 from fizbench import __version__
 from fizbench._preflight import resolve_endpoint_max_ctx
+from fizbench._urls import normalize_base_url
 from fizbench.cli import (
     AREAS,
     _run_forge_area_to_dir,
@@ -79,7 +80,7 @@ def _slug(value: str) -> str:
 
 def _fetch_props(url: str, timeout_s: float = 10.0) -> dict[str, Any]:
     """Curl ``<url>/props``. Empty dict on failure — the caller decides what to do."""
-    base = url.rstrip("/")
+    base = normalize_base_url(url)
     req = urllib.request.Request(base + "/props", headers={"Accept": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:

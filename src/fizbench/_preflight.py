@@ -14,6 +14,7 @@ import urllib.request
 from typing import Any
 
 from fizbench._display import _format_models_inline
+from fizbench._urls import normalize_base_url
 
 # Auto-pick a model only when the server exposes fewer than this many ids;
 # gateways with 5+ models still require an explicit --model.
@@ -50,7 +51,7 @@ def _list_models(
     url: str, auth_header: str = "", timeout_s: int = 10
 ) -> tuple[str | None, list[str]]:
     req = urllib.request.Request(
-        url.rstrip("/") + "/v1/models", headers={"Accept": "application/json"}
+        normalize_base_url(url) + "/v1/models", headers={"Accept": "application/json"}
     )
     if auth_header:
         req.add_header("Authorization", auth_header)
@@ -107,7 +108,7 @@ def _preflight(
     """
     import time as _time
 
-    base = url.rstrip("/")
+    base = normalize_base_url(url)
     lines: list[str] = [f"[fizbench] preflight {url}"]
 
     def _line(name: str, ok: bool, detail: str) -> str:
@@ -265,7 +266,9 @@ def _as_positive_int(val: Any) -> int | None:
 
 def fetch_props(url: str, *, auth_header: str = "", timeout_s: float = 5.0) -> dict[str, Any]:
     """Fetch ``<url>/props`` as a dict, returning ``{}`` if absent or unreachable."""
-    req = urllib.request.Request(url.rstrip("/") + "/props", headers={"Accept": "application/json"})
+    req = urllib.request.Request(
+        normalize_base_url(url) + "/props", headers={"Accept": "application/json"}
+    )
     if auth_header:
         req.add_header("Authorization", auth_header)
     try:

@@ -16,6 +16,7 @@ from fizbench._thinking import (
     maybe_inject_thinking_token,
     resolve_thinking_style,
 )
+from fizbench._urls import normalize_base_url
 
 # SSE framing: OpenAI-shape streaming responses send "data: {…}\n\n" frames
 # terminated by "data: [DONE]\n\n".
@@ -385,7 +386,7 @@ def run_case(
     if auth_header:
         headers["Authorization"] = auth_header
     req = urllib.request.Request(
-        url.rstrip("/") + "/v1/chat/completions",
+        normalize_base_url(url) + "/v1/chat/completions",
         data=json.dumps(body).encode(),
         headers=headers,
     )
@@ -746,7 +747,7 @@ def _client_thinking_continuation(
     if auth_header:
         headers["Authorization"] = auth_header
     req = urllib.request.Request(
-        url.rstrip("/") + "/v1/chat/completions",
+        normalize_base_url(url) + "/v1/chat/completions",
         data=json.dumps(body).encode(),
         headers=headers,
     )

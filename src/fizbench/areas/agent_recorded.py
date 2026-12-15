@@ -84,6 +84,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from fizbench._urls import normalize_base_url
+
 # See fizbench.areas.ds4_eval.GRADER_VERSION for the bump policy.
 GRADER_VERSION = 2
 
@@ -558,7 +560,7 @@ def _http_post_chat_completions(
     if auth_header:
         headers["Authorization"] = auth_header
     req = urllib.request.Request(
-        url.rstrip("/") + "/v1/chat/completions",
+        normalize_base_url(url) + "/v1/chat/completions",
         data=json.dumps(body).encode(),
         headers=headers,
     )
@@ -613,7 +615,7 @@ def _extract_row_from_response(raw: dict[str, Any], wall: float) -> dict[str, An
 def _health_wait(url: str, *, timeout_s: float = 120.0) -> bool:
     """Poll ``url/health`` until 2xx or ``timeout_s`` elapses. Returns success."""
     deadline = time.monotonic() + timeout_s
-    health_url = url.rstrip("/") + "/health"
+    health_url = normalize_base_url(url) + "/health"
     last_err: str | None = None
     while time.monotonic() < deadline:
         try:

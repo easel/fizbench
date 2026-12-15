@@ -103,6 +103,13 @@ def _assemble_program(
     budget = min(32, len(comp_lines))
     for trim in range(budget + 1):
         candidate = "".join(comp_lines[: len(comp_lines) - trim]) if trim else cleaned
+        # Skip empty prefixes (same guard as the standalone branch above): a
+        # completion whose every non-empty prefix fails to parse carries no
+        # usable code, so it must fall through to ``syntax_error`` rather than
+        # silently grading the bare prompt stub as ``wrong_answer`` with
+        # ``format_pass=True`` (item 152 P4A-1 extraction fix).
+        if not candidate.strip():
+            continue
         for sep in ("", " ", "\n"):
             joined = prompt + sep + candidate
             if _try_parse(joined):

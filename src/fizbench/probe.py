@@ -36,6 +36,8 @@ import time
 import urllib.request
 from pathlib import Path
 
+from fizbench._urls import normalize_base_url
+
 ROOT = Path(__file__).resolve().parent
 FIXTURE_PATH = ROOT / "fixtures" / "ds4_eval_cases.json"
 
@@ -138,7 +140,7 @@ def build_body(
 def probe_one(url: str, body: dict, timeout_s: int) -> tuple[dict, dict, float]:
     headers = {"Content-Type": "application/json"}
     req = urllib.request.Request(
-        url.rstrip("/") + "/v1/chat/completions",
+        normalize_base_url(url) + "/v1/chat/completions",
         data=json.dumps(body).encode(),
         headers=headers,
     )
