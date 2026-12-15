@@ -101,8 +101,14 @@ _QUANT_LABEL_OMIT = frozenset({"", "unknown", "default"})
 #: Nothing is stripped or padded: leading/trailing whitespace, space
 #: separators, lowercase ``t``/``z``, missing seconds, and >9 fractional digits
 #: are all rejected, matching ``easel/fizeau``'s ``time.Time`` contract.
+#: ASCII-only ``[0-9]`` digit classes with ``re.ASCII`` reject non-ASCII
+#: Unicode decimal digits (e.g. ``٢٠٢٦``), and ``\A...\Z`` anchors combined
+#: with ``fullmatch`` reject trailing newlines that ``$`` would otherwise
+#: allow, matching Go ``time.Parse(time.RFC3339, ...)`` exactly.
 _RFC3339_STRICT_RE = re.compile(
-    r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$"
+    r"\A([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})"
+    r"(?:\.([0-9]{1,9}))?(Z|([+-])([0-9]{2}):([0-9]{2}))\Z",
+    re.ASCII,
 )
 
 #: Substrings rejected anywhere inside exported record keys/values so no secret
@@ -849,7 +855,8 @@ def _parse_rfc3339_utc(value: Any) -> datetime | None:
 
     Only the exact ``YYYY-MM-DDTHH:MM:SS`` grammar with 1–9 optional fractional
     digits and an explicit ``Z``/``±HH:MM`` zone is accepted — no stripping or
-    padding, no space separator, no lowercase ``t``/``z``, no missing seconds.
+    padding, no space separator, no lowercase ``t``/``z``, no missing seconds,
+    no trailing newline, and no non-ASCII Unicode decimal digits.
     Calendar components (month/day incl. leap years), clock ranges, and offset
     bounds (``0 <= off_h <= 23``, ``0 <= off_m <= 59``) are validated manually
     so behavior is identical on Python 3.10–3.13+ without relying on
@@ -857,7 +864,7 @@ def _parse_rfc3339_utc(value: Any) -> datetime | None:
     """
     if not isinstance(value, str):
         return None
-    match = _RFC3339_STRICT_RE.match(value)
+    match = _RFC3339_STRICT_RE.fullmatch(value)
     if match is None:
         return None
     year, month, day, hour, minute, second = (int(part) for part in match.groups()[:6])

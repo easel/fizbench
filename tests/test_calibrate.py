@@ -1753,3 +1753,32 @@ def test_cli_still_requires_output_or_records_out(tmp_path):
     proc = _run_cli("--input", inp, "--catalog-version", "2026-12-15")
     assert proc.returncode == 2
     assert "--records-out" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "bad_timestamp",
+    [
+        "2026-01-01T00:00:00Z\n",  # trailing newline ($ would have accepted it)
+        "\u0662\u0660\u0662\u0666-01-01T00:00:00Z",  # non-ASCII Arabic-Indic digits (\d matched them)
+    ],
+    ids=["trailing-newline", "unicode-decimal-digits"],
+)
+def test_strict_rfc3339_rejects_trailing_newline_and_unicode_digits(bad_timestamp, tmp_path):
+    """Item 152 R2: Go ``time.Parse(time.RFC3339, ...)`` rejects trailing
+    newlines and non-ASCII decimal digits, so the strict grammar must too:
+    ASCII-only ``[0-9]`` with ``re.ASCII``, ``\\A...\\Z`` anchors, and
+    ``fullmatch`` instead of the lenient ``^...$`` + ``\\d`` pattern."""
+    # validate_calibration_records rejects the captured_at value.
+    errors = validate_calibration_records([_valid_record(captured_at=bad_timestamp)])
+    assert errors and any("captured_at" in err for err in errors), errors
+    # build_calibration_records rejects an explicit captured_at override.
+    rows = [_record_row("reasoning", 1, 1, timestamp="2026-12-15T04:55:20Z")]
+    with pytest.raises(ValueError):
+        build_calibration_records(rows, captured_at=bad_timestamp)
+    # CLI --captured-at exits 2 without writing output.
+    inp = _write_envelope(tmp_path, "rows.json", [_record_row("reasoning", 1, 1)])
+    out = tmp_path / "records.json"
+    proc = _run_cli("--input", inp, "--records-out", str(out), "--captured-at", bad_timestamp)
+    assert proc.returncode == 2
+    assert "RFC 3339" in proc.stderr
+    assert not out.exists()
