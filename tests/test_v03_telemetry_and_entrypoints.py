@@ -9,11 +9,305 @@ import sys
 import warnings
 from pathlib import Path
 
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 has no stdlib tomllib
+    try:
+        import tomli as tomllib
+    except ModuleNotFoundError:
+        tomllib = None
 
 import fizbench
 from fizbench import report
 from fizbench.normalize import normalize_result
+
+# --- Minimal stdlib TOML fallback ---------------------------------------------
+# Used only when neither tomllib (3.11+) nor tomli is available, i.e. plain
+# Python 3.10. It covers the subset this repo's pyproject.toml uses: table
+# headers, dotted keys, comments, basic/literal strings, booleans, integers,
+# floats, arrays, inline tables, and multi-line array/table literals. It is
+# not a full TOML implementation: no datetimes, no array-of-tables ([[...]]),
+# and no escape decoding inside triple-quoted strings.
+
+_TOML_SIMPLE_ESCAPES = {
+    "\\": "\\",
+    '"': '"',
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+}
+
+
+def _decode_toml_basic_string(body: str) -> str:
+    """Decode escapes in a TOML basic (double-quoted) string body."""
+    out: list[str] = []
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        nxt = body[i + 1 : i + 2]
+        if nxt in _TOML_SIMPLE_ESCAPES:
+            out.append(_TOML_SIMPLE_ESCAPES[nxt])
+            i += 2
+        elif nxt == "u":
+            out.append(chr(int(body[i + 2 : i + 6], 16)))
+            i += 6
+        elif nxt == "U":
+            out.append(chr(int(body[i + 2 : i + 10], 16)))
+            i += 10
+        else:
+            raise ValueError(f"unsupported TOML escape \\{nxt}")
+    return "".join(out)
+
+
+def _parse_toml_scalar(token: str):
+    """Parse one TOML scalar: string, boolean, integer, or float."""
+    token = token.strip()
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in "\"'":
+        quote = token[0]
+        if token.startswith(quote * 3) and token.endswith(quote * 3):
+            return token[3:-3]
+        body = token[1:-1]
+        if quote == '"':
+            return _decode_toml_basic_string(body)
+        return body
+    if token == "true":
+        return True
+    if token == "false":
+        return False
+    normalized = token.replace("_", "")
+    try:
+        return int(normalized)
+    except ValueError:
+        pass
+    try:
+        return float(normalized)
+    except ValueError:
+        pass
+    raise ValueError(f"unsupported TOML value: {token!r}")
+
+
+def _split_toml_top_level(text: str) -> list[str]:
+    """Split comma-separated items, respecting nested brackets and strings."""
+    parts: list[str] = []
+    buf = ""
+    depth = 0
+    quote: str | None = None
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote is not None:
+            buf += ch
+            if ch == "\\" and quote == '"' and i + 1 < len(text):
+                buf += text[i + 1]
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch
+            buf += ch
+            i += 1
+            continue
+        if ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            part = buf.strip()
+            if part:
+                parts.append(part)
+            buf = ""
+            i += 1
+            continue
+        buf += ch
+        i += 1
+    tail = buf.strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _split_toml_key_value(stmt: str) -> tuple[str, str]:
+    """Split ``key = value`` at the first top-level '=' outside strings."""
+    depth = 0
+    quote: str | None = None
+    i = 0
+    while i < len(stmt):
+        ch = stmt[i]
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch
+            i += 1
+            continue
+        if ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+        elif ch == "=" and depth == 0:
+            return stmt[:i].strip(), stmt[i + 1 :].strip()
+        i += 1
+    raise ValueError(f"not a TOML key/value statement: {stmt!r}")
+
+
+def _split_toml_dotted_keys(key_text: str) -> list[str]:
+    """Split a dotted key path into segments, unquoting quoted segments."""
+    segments: list[str] = []
+    buf = ""
+    quote: str | None = None
+    i = 0
+    while i < len(key_text):
+        ch = key_text[i]
+        if quote is not None:
+            buf += ch
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch
+            buf += ch
+            i += 1
+            continue
+        if ch == ".":
+            segments.append(buf.strip())
+            buf = ""
+            i += 1
+            continue
+        buf += ch
+        i += 1
+    segments.append(buf.strip())
+    cleaned: list[str] = []
+    for seg in segments:
+        if len(seg) >= 2 and seg[0] == seg[-1] and seg[0] in "\"'":
+            cleaned.append(seg[1:-1])
+        else:
+            cleaned.append(seg)
+    return cleaned
+
+
+def _iter_toml_statements(text: str):
+    """Yield logical statements: comments stripped, continuations joined."""
+    buf = ""
+    depth = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in "\"'":
+            quote = ch
+            triple = text.startswith(quote * 3, i)
+            delim = quote * 3 if triple else quote
+            buf += delim
+            i += len(delim)
+            while i < n:
+                if quote == '"' and not triple and text[i] == "\\" and i + 1 < n:
+                    buf += text[i : i + 2]
+                    i += 2
+                    continue
+                if text.startswith(delim, i):
+                    buf += delim
+                    i += len(delim)
+                    break
+                buf += text[i]
+                i += 1
+            continue
+        if ch == "#":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+        if ch == "\n":
+            if depth <= 0:
+                statement = buf.strip()
+                if statement:
+                    yield statement
+                buf = ""
+            else:
+                buf += " "
+            i += 1
+            continue
+        buf += ch
+        i += 1
+    tail = buf.strip()
+    if tail:
+        yield tail
+
+
+def _assign_toml_path(table: dict, key_path: list[str], value) -> None:
+    node = table
+    for seg in key_path[:-1]:
+        nxt = node.get(seg)
+        if not isinstance(nxt, dict):
+            nxt = {}
+            node[seg] = nxt
+        node = nxt
+    node[key_path[-1]] = value
+
+
+def _parse_toml_value(expr: str):
+    expr = expr.strip()
+    if expr.startswith("[") and expr.endswith("]"):
+        return [_parse_toml_value(part) for part in _split_toml_top_level(expr[1:-1])]
+    if expr.startswith("{") and expr.endswith("}"):
+        table: dict = {}
+        for part in _split_toml_top_level(expr[1:-1]):
+            key_text, raw_value = _split_toml_key_value(part)
+            _assign_toml_path(
+                table, _split_toml_dotted_keys(key_text), _parse_toml_value(raw_value)
+            )
+        return table
+    return _parse_toml_scalar(expr)
+
+
+def _loads_pyproject_minimal(text: str) -> dict:
+    """Parse this repo's pyproject.toml with stdlib only (tomllib fallback)."""
+    doc: dict = {}
+    current = doc
+    for stmt in _iter_toml_statements(text):
+        if stmt.startswith("["):
+            if stmt.startswith("[["):
+                raise ValueError("fallback TOML parser does not support array-of-tables")
+            if not stmt.endswith("]"):
+                raise ValueError(f"malformed TOML table header: {stmt!r}")
+            node = doc
+            for seg in _split_toml_dotted_keys(stmt[1:-1]):
+                nxt = node.get(seg)
+                if not isinstance(nxt, dict):
+                    nxt = {}
+                    node[seg] = nxt
+                node = nxt
+            current = node
+            continue
+        key_text, raw_value = _split_toml_key_value(stmt)
+        _assign_toml_path(current, _split_toml_dotted_keys(key_text), _parse_toml_value(raw_value))
+    return doc
+
+
+def _load_pyproject() -> dict:
+    """Return the parsed pyproject.toml document.
+
+    Prefers tomllib/tomli; on Python 3.10 without either, falls back to the
+    minimal stdlib reader above so these assertions run everywhere.
+    """
+    text = Path("pyproject.toml").read_text()
+    if tomllib is not None:
+        return tomllib.loads(text)
+    return _loads_pyproject_minimal(text)
 
 
 def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
@@ -26,7 +320,7 @@ def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_pyproject_metadata_stdlib_core_and_scripts():
-    pyproject = tomllib.loads(Path("pyproject.toml").read_text())
+    pyproject = _load_pyproject()
     proj = pyproject["project"]
     assert proj["name"] == "fizbench"
     assert proj["version"] == "0.3.0"
