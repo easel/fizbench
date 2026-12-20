@@ -4,20 +4,22 @@ Sidecar JSON files carrying per-model defaults transcribed from the
 upstream model card (typically the HuggingFace README +
 `generation_config.json`).
 
-`dflash_server` reads these at startup to set sensible
-`--default-max-tokens`, `--think-max-tokens`, sampler, and
-`reasoning.effort` tier values for the loaded model. The CLI
-flags still override anything here. See
-[docs/specs/thinking-budget.md §3](../../docs/specs/thinking-budget.md)
+fizbench reads these through `fizbench.model_cards` to pick the
+thinking-control style, default sampler, and token caps for the model
+under test. CLI flags still override anything here. A card that a server
+reports in `/props.model_card` takes precedence over the bundled one.
+See [docs/client-thinking-budget.md](../../../docs/client-thinking-budget.md)
 for the resolution order.
 
 ## Lookup
 
-The server normalises the loaded GGUF's `general.name` metadata to
-lowercase with spaces replaced by `-`, then looks for
-`share/model_cards/<normalised>.json`. A missing file falls back to
-the per-family table built into the server, then to the hard
-fallback (`antirez/ds4 ds4_eval.c` reference values).
+The model id sent on the wire is normalised (`normalize_model_card_stem`
+in `fizbench/model_cards.py`): the provider prefix and any `:route`
+suffix are dropped, the rest is lowercased, spaces and `_` become `-`, and
+other punctuation is removed. fizbench then looks for
+`_model_cards/<normalised>.json` in this directory (for example,
+`Qwen/Qwen4-35B-A3B` resolves to `qwen4-35b-a3b.json`). A missing file
+falls back to the per-family token table in `fizbench/_thinking.py`.
 
 ## Adding a new card
 
@@ -28,13 +30,15 @@ fallback (`antirez/ds4 ds4_eval.c` reference values).
    workloads.
 3. Author a JSON file in this directory. Set `source` to the URL
    you used and `verified_at` to today's ISO date.
-4. The file is bundled into the Docker image and read at server
-   startup. No recompile needed.
+4. The file is packaged with the wheel as package data and read when
+   fizbench starts. Add a test in `tests/test_model_cards.py` if the
+   card needs one.
 
 ## Fields
 
-See [docs/specs/thinking-budget.md §3.3](../../docs/specs/thinking-budget.md)
-for the full field reference.
+See [docs/client-thinking-budget.md](../../../docs/client-thinking-budget.md)
+for how fizbench uses the thinking fields, and [`_schema.json`](_schema.json)
+for the exact types.
 
 | Field | Required | Notes |
 |---|---|---|
@@ -46,6 +50,10 @@ for the full field reference.
 | `complex_problem_max_tokens` | no | For hard reasoning / benchmarking. Used to compute `x-high` and `max` effort tiers. |
 | `sampling` | no | Recommended sampler defaults. |
 | `reasoning_effort_tiers` | no | Explicit per-tier phase-1 budgets. Overrides any computed defaults. Use this when the ratio-based defaults don't fit the model. |
+| `hard_limit_reply_budget` | no | Tokens reserved after the thinking phase for the visible answer. |
+| `thinking_marker` | no | Text that ends the thinking phase (for example `</think>`), used to split reasoning from the answer. |
+| `thinking_terminator_hint` | no | Text that asks the model to stop thinking and answer, used when a thinking budget is enforced. |
+| `thinking_control` | no | How thinking is switched on and off. `style` is one of `openai`, `anthropic`, `qwen`, `off`; `think_prompt_token`, `nothink_prompt_token` and `injection_point` describe in-band tokens for models that use them. A card with `thinking_control` or `thinking_terminator_hint` counts as thinking-capable. |
 | `notes` | no | Free-form notes about provenance, caveats, or non-card-derived choices. |
 
 ## Validating a sidecar
@@ -58,20 +66,17 @@ works; a couple of examples:
 # Python (stdlib + jsonschema)
 python -m pip install jsonschema
 python -c "import json, jsonschema; \
-  schema=json.load(open('share/model_cards/_schema.json')); \
-  doc=json.load(open('share/model_cards/qwen3.6-27b.json')); \
+  schema=json.load(open('src/fizbench/_model_cards/_schema.json')); \
+  doc=json.load(open('src/fizbench/_model_cards/qwen3.6-27b.json')); \
   jsonschema.Draft202012Validator(schema).validate(doc); print('OK')"
 
 # Node (ajv-cli)
 npx --yes ajv-cli@5 validate \
-  -s share/model_cards/_schema.json \
-  -d share/model_cards/qwen3.6-27b.json \
+  -s src/fizbench/_model_cards/_schema.json \
+  -d src/fizbench/_model_cards/qwen3.6-27b.json \
   --spec=draft2020
 ```
 
 `additionalProperties: false` is set at the root, so typos in field
 names (e.g. `verified_on` instead of `verified_at`) surface as
-validation errors instead of being silently ignored by `dflash_server`.
-The server itself does a runtime sanity check for the four required
-fields when loading a sidecar and warns (does not fail-start) when one
-is missing.
+validation errors instead of being silently ignored.

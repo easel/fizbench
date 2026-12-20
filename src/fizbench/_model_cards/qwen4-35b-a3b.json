@@ -1,0 +1,21 @@
+{
+  "name": "Qwen4 35B A3B",
+  "source": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+  "verified_at": "2026-12-20",
+  "max_tokens": 32768,
+  "complex_problem_max_tokens": 81920,
+  "hard_limit_reply_budget": 4096,
+  "thinking_marker": "</think>",
+  "thinking_control": {
+    "style": "qwen"
+  },
+  "sampling": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repetition_penalty": 1.0
+  },
+  "notes": "MoE (35B total, 3B active). Thinking is on by default (reasoning_effort high; levels xhigh, high, low, off; enable_thinking=false is the same as off) and is switched with the chat-template kwargs enable_thinking / reasoning_effort, not with in-band /think tokens. Sampling is the card's thinking-mode set; the non-thinking set is temperature 0.7, top_p 0.8, top_k 20, presence_penalty 1.5. max_tokens and complex_problem_max_tokens are fizbench run caps chosen to fit a 131072-token served context, not card values: the card suggests up to 262144 reasoning tokens and 131072 reply tokens inside its 1M context."
+}

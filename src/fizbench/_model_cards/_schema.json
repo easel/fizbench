@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/lucebox/lucebox-hub/blob/main/share/model_cards/_schema.json",
-  "title": "dflash model card sidecar",
-  "description": "Sidecar JSON carrying per-model defaults transcribed from the upstream model card. Read by dflash_server at startup to set --default-max-tokens, --think-max-tokens, sampler, and reasoning.effort tier values. See docs/specs/thinking-budget.md §3.3 for the full field reference.",
+  "$id": "https://github.com/easel/fizbench/blob/main/src/fizbench/_model_cards/_schema.json",
+  "title": "fizbench model card sidecar",
+  "description": "Sidecar JSON carrying per-model defaults transcribed from the upstream model card. Read by fizbench.model_cards to set thinking control, sampler defaults and token caps. See docs/client-thinking-budget.md for how the thinking fields are used.",
   "type": "object",
   "additionalProperties": false,
   "required": ["name", "source", "verified_at", "max_tokens"],
@@ -51,6 +51,17 @@
     "thinking_terminator_hint": {
       "type": "string",
       "description": "Optional. Trained directive injected mid-stream when the budget hook fires. Tells the MODEL to wrap up. Tokenized at startup; the AR decode loop overrides sampled tokens with this sequence verbatim when `(n_gen - generated) <= hard_limit_reply_budget`. The server does NOT auto-append the marker — if the operator wants the close marker in the inject, they include it in the hint. This lets callers test whether a hint alone induces self-close (model emits marker itself) vs a full directive+marker (we force the close). For Qwen3.x the canonical hint per the Qwen3 technical report (arXiv 2505.09388) DOES include the marker: 'Considering the limited time by the user, I have to give the solution based on the thinking directly now.\\n</think>\\n\\n'. If empty, the server emits the bare `thinking_marker` only — safe but the model may continue derivation in content space."
+    },
+    "thinking_control": {
+      "type": "object",
+      "description": "Optional. How thinking is switched on and off for this model. Its presence marks the model as thinking-capable.",
+      "additionalProperties": false,
+      "properties": {
+        "style": { "enum": ["openai", "anthropic", "qwen", "off"], "description": "Wire style for the thinking control." },
+        "think_prompt_token": { "type": "string" },
+        "nothink_prompt_token": { "type": "string" },
+        "injection_point": { "type": "string" }
+      }
     },
     "sampling": {
       "type": "object",
