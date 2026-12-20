@@ -44,6 +44,7 @@ from fizbench.calibrate import (
     format_records_yaml,
     group_key,
     load_rows,
+    normalize_area,
     quality_to_power,
     quality_to_raw_power,
     summarize_group,
@@ -1782,3 +1783,14 @@ def test_strict_rfc3339_rejects_trailing_newline_and_unicode_digits(bad_timestam
     assert proc.returncode == 2
     assert "RFC 3339" in proc.stderr
     assert not out.exists()
+
+
+def test_gsm8k_rows_count_toward_the_math_axis():
+    """The gsm8k area is the ``math`` core axis; it must not be silently dropped."""
+    assert normalize_area("gsm8k") == "math"
+    rows = [
+        {"model": "m", "area": "gsm8k", "think": True, "score": {"passed": 9, "total": 10}},
+    ]
+    groups = aggregate_results(rows)
+    ((_, areas),) = groups.items()
+    assert areas == {"math": [9, 10]}
