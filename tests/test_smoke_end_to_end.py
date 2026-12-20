@@ -438,3 +438,42 @@ def test_longctx_skipped_ctx_limit_cli_and_props_e2e(mock_openai_server, tmp_pat
         srv.shutdown()
         thr.join(timeout=2)
         srv.server_close()
+
+
+def _chat_bodies(captured):
+    return [c["body"] for c in captured if c["path"] == "/v1/chat/completions"]
+
+
+def test_default_think_off_run_uses_non_thinking_card_sampler(mock_openai_server, tmp_path):
+    """Single-area run, mode left to the area default (code = think off)."""
+    url, captured, _ = mock_openai_server
+    result = _run_cli_passthrough(
+        "--area", "code", "--base-url", url, "--model", "qwen4-35b-a3b",
+        "--questions", "1", "--timeout", "10", "--json-out", str(tmp_path / "o.json"),
+    )  # fmt: skip
+    assert result.returncode == 0, result.stderr
+    (body,) = _chat_bodies(captured)
+    assert (body["temperature"], body["top_p"], body["presence_penalty"]) == (0.7, 0.8, 1.5)
+
+
+def test_explicit_think_uses_thinking_card_sampler(mock_openai_server, tmp_path):
+    url, captured, _ = mock_openai_server
+    result = _run_cli_passthrough(
+        "--area", "code", "--base-url", url, "--model", "qwen4-35b-a3b", "--think",
+        "--questions", "1", "--timeout", "10", "--json-out", str(tmp_path / "o.json"),
+    )  # fmt: skip
+    assert result.returncode == 0, result.stderr
+    (body,) = _chat_bodies(captured)
+    assert (body["temperature"], body["top_p"], body["presence_penalty"]) == (1.0, 0.95, 0.0)
+
+
+def test_sweep_samples_per_area_mode(mock_openai_server, tmp_path):
+    """Sweep: ds4-eval defaults to think on, code to think off; each gets its own recipe."""
+    url, captured, _ = mock_openai_server
+    result = _run_cli_passthrough(
+        "--areas", "ds4-eval,code", "--base-url", url, "--model", "qwen4-35b-a3b",
+        "--questions", "1", "--timeout", "10", "--name", "t", "--out-dir", str(tmp_path),
+    )  # fmt: skip
+    assert result.returncode == 0, result.stderr
+    temps = [b["temperature"] for b in _chat_bodies(captured)]
+    assert temps == [1.0, 0.7]

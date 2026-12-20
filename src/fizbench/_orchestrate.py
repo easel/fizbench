@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import statistics
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -247,6 +248,7 @@ def _run_standard_area_to_dir(
     card_stem: str | None = None,
     max_ctx: int | None = None,
     max_ctx_source: str | None = None,
+    sampling_resolver: Callable[[bool], tuple[dict[str, Any], str]] | None = None,
 ) -> tuple[dict[str, Any] | None, bool]:
     """Drive a single stdlib area into ``<out_root>/<area>.json``.
 
@@ -277,6 +279,10 @@ def _run_standard_area_to_dir(
         prompt_thinking_control if card_is_thinking_capable(model_card) else "off"
     )
 
+    if sampling_resolver is not None:
+        # Re-resolve for this area's effective mode so a card's non-thinking
+        # sampler applies to default think-off areas too, not only --no-think.
+        sampling, sampling_source = sampling_resolver(bool(chosen_think))
     sampling = sampling or {}
     rows: list[dict[str, Any]] = []
     for idx, case in enumerate(cases, start=1):
@@ -571,6 +577,7 @@ def _run_sweep(args) -> int:
             think=args.think,
             sampling=getattr(args, "sampling", {}),
             sampling_source=getattr(args, "sampling_source", "none"),
+            sampling_resolver=getattr(args, "sampling_resolver", None),
             questions=args.questions,
             no_fail_fast=args.no_fail_fast,
             prompt_thinking_control=getattr(args, "prompt_thinking_control", "off"),

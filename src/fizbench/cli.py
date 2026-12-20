@@ -494,6 +494,7 @@ def resolve_sampling(
     cli_temperature: float | None,
     cli_top_p: float | None,
     cli_top_k: int | None,
+    think: bool | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Compute the effective per-field sampling dict + its provenance source.
 
@@ -510,7 +511,7 @@ def resolve_sampling(
       * ``"card"``  — every resolved field came from the card
       * ``"mixed"`` — a blend of CLI overrides and card values
     """
-    card_block = {} if no_card_sampling else card_sampling(card)
+    card_block = {} if no_card_sampling else card_sampling(card, think)
     cli_values = {
         "temperature": cli_temperature,
         "top_p": cli_top_p,
@@ -1206,9 +1207,22 @@ def main() -> int:
         cli_temperature=args.temperature,
         cli_top_p=args.top_p,
         cli_top_k=args.top_k,
+        think=args.think,
     )
     args.sampling = sampling
     args.sampling_source = sampling_source
+
+    def _sampling_for(effective_think: bool) -> tuple[dict[str, Any], str]:
+        return resolve_sampling(
+            card=resolved_card,
+            no_card_sampling=getattr(args, "no_card_sampling", False),
+            cli_temperature=args.temperature,
+            cli_top_p=args.top_p,
+            cli_top_k=args.top_k,
+            think=effective_think,
+        )
+
+    args.sampling_resolver = _sampling_for
     print(
         f"[fizbench] sampling: source={sampling_source} "
         f"{sampling if sampling else '(server defaults)'}",
@@ -1398,6 +1412,9 @@ def main() -> int:
 
     max_tokens = args.max_tokens if args.max_tokens is not None else cfg["default_max_tokens"]
     think = args.think if args.think is not None else cfg["default_thinking"]
+    # The mode is now known (explicit flag or the area default): the card's
+    # sampler follows it, not just an explicit --no-think.
+    args.sampling, args.sampling_source = args.sampling_resolver(think)
 
     try:
         auth_header = _resolve_auth_header(args, on_empty="error")

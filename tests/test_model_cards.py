@@ -132,3 +132,57 @@ def test_not_capable_none() -> None:
 def test_not_capable_empty_thinking_control() -> None:
     assert not card_is_thinking_capable({"thinking_control": {}})
     assert not card_is_thinking_capable({"thinking_terminator_hint": ""})
+
+
+# ────────────────────────────────────────────────────────────────────
+# Qwen4-35B-A3B bundled card
+# ────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("model_id", ["qwen4-35b-a3b", "Qwen/Qwen4-35B-A3B", "qwen4-35b-a3b:q4"])
+def test_qwen4_35b_a3b_card_resolves(model_id: str) -> None:
+    card, source = resolve_card(model_id)
+    assert source == "bundled"
+    assert card is not None
+    assert card["name"] == "Qwen4 35B A3B"
+    for key in ("name", "source", "verified_at", "max_tokens"):
+        assert key in card
+    assert card_is_thinking_capable(card)
+    assert card["thinking_control"]["style"] == "qwen"
+    assert card["max_tokens"] <= 131072
+    assert card["sampling"]["top_k"] == 20
+
+
+def test_qwen4_35b_a3b_card_selects_qwen_style() -> None:
+    from fizbench._thinking import resolve_thinking_style
+
+    card, _ = resolve_card("qwen4-35b-a3b")
+    assert resolve_thinking_style("auto", model_id="qwen4-35b-a3b", card=card) == "qwen"
+
+
+def test_qwen4_35b_a3b_non_thinking_sampling_is_mode_aware() -> None:
+    from fizbench.cli import resolve_sampling
+    from fizbench.model_cards import card_sampling
+
+    card, _ = resolve_card("qwen4-35b-a3b")
+    assert card_sampling(card)["temperature"] == 1.0
+    assert card_sampling(card, True)["presence_penalty"] == 0.0
+    assert card_sampling(card, None)["temperature"] == 1.0
+    off = card_sampling(card, False)
+    assert (off["temperature"], off["top_p"], off["presence_penalty"]) == (0.7, 0.8, 1.5)
+    sampling, source = resolve_sampling(
+        card=card,
+        no_card_sampling=False,
+        cli_temperature=None,
+        cli_top_p=None,
+        cli_top_k=None,
+        think=False,
+    )
+    assert sampling["temperature"] == 0.7 and source == "card"
+
+
+def test_card_without_non_thinking_block_keeps_one_recipe() -> None:
+    from fizbench.model_cards import card_sampling
+
+    card, _ = resolve_card("qwen3.6-27b")
+    assert card_sampling(card, False) == card_sampling(card)

@@ -155,6 +155,7 @@ _AREA_ALIASES = {
     "agentloop": "agent_loop",
     "adapter": "agent_loop",
     "math": "math",
+    "gsm8k": "math",
 }
 
 OVERRIDE_REASON_LOCAL_FREE = (

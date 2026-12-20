@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/lucebox/lucebox-hub/blob/main/share/model_cards/_schema.json",
-  "title": "dflash model card sidecar",
-  "description": "Sidecar JSON carrying per-model defaults transcribed from the upstream model card. Read by dflash_server at startup to set --default-max-tokens, --think-max-tokens, sampler, and reasoning.effort tier values. See docs/specs/thinking-budget.md §3.3 for the full field reference.",
+  "$id": "https://github.com/easel/fizbench/blob/main/src/fizbench/_model_cards/_schema.json",
+  "title": "fizbench model card sidecar",
+  "description": "Sidecar JSON carrying per-model defaults transcribed from the upstream model card. Read by fizbench.model_cards to set thinking control, sampler defaults and token caps. See docs/client-thinking-budget.md for how the thinking fields are used.",
   "type": "object",
   "additionalProperties": false,
   "required": ["name", "source", "verified_at", "max_tokens"],
@@ -24,7 +24,7 @@
     "max_tokens": {
       "type": "integer",
       "minimum": 1,
-      "description": "The card's standard recommended combined cap. Drives default_max_tokens."
+      "description": "The card's standard recommended combined cap. Descriptive: fizbench takes its generation limit from the area default or --max-tokens, not from this field."
     },
     "download_urls": {
       "type": "object",
@@ -37,20 +37,45 @@
     "complex_problem_max_tokens": {
       "type": "integer",
       "minimum": 1,
-      "description": "Optional. Card's recommendation for hard reasoning / benchmark workloads. Drives x-high and max effort tiers."
+      "description": "Optional. Card's recommendation for hard reasoning / benchmark workloads. Descriptive: not read by the fizbench client."
     },
     "hard_limit_reply_budget": {
       "type": "integer",
       "minimum": 256,
-      "description": "Optional. Tokens reserved post-`</think>` for the visible answer phase. When `(n_gen - generated) <= hard_limit_reply_budget` during decode, the engine injects `thinking_terminator_hint` (or the bare `thinking_marker` if no hint is set). Default 4096 (raised from 512 on 2026-05-25 — the original was sized for DeepSeek-V4-flash's terse style but silently truncated almost every other model mid-answer). Terse models can override down to 512-1024; verbose math/code models keep 4096. Drives both `think_max_tokens = max_tokens - hard_limit_reply_budget` and the force-close trigger in do_ar_decode."
+      "description": "Optional. Tokens reserved for the visible answer after thinking. fizbench uses it as the reply reserve when --client-thinking-budget forces thinking to close. See docs/client-thinking-budget.md."
     },
     "thinking_marker": {
       "type": "string",
-      "description": "Optional. Bytes that signal end-of-thinking to PARSERS — bench grader, chat template, response formatter, started_in_thinking detect. If empty, the server uses arch defaults (`</think>` for qwen3-family, `<channel|>` for gemma4, `</think>` elsewhere). Sidecar override exists for arches we haven't enumerated yet; for current arches leave empty."
+      "description": "Optional. Text that ends the thinking phase (for example `</think>`). Informational for the fizbench client, which splits reasoning from the answer using the server's reasoning field or tags."
     },
     "thinking_terminator_hint": {
       "type": "string",
-      "description": "Optional. Trained directive injected mid-stream when the budget hook fires. Tells the MODEL to wrap up. Tokenized at startup; the AR decode loop overrides sampled tokens with this sequence verbatim when `(n_gen - generated) <= hard_limit_reply_budget`. The server does NOT auto-append the marker — if the operator wants the close marker in the inject, they include it in the hint. This lets callers test whether a hint alone induces self-close (model emits marker itself) vs a full directive+marker (we force the close). For Qwen3.x the canonical hint per the Qwen3 technical report (arXiv 2505.09388) DOES include the marker: 'Considering the limited time by the user, I have to give the solution based on the thinking directly now.\\n</think>\\n\\n'. If empty, the server emits the bare `thinking_marker` only — safe but the model may continue derivation in content space."
+      "description": "Optional. Text sent to ask the model to stop thinking and answer when --client-thinking-budget closes thinking early; include the close marker if it should be forced. Its presence marks the model as thinking-capable."
+    },
+    "thinking_control": {
+      "type": "object",
+      "description": "Optional. How thinking is switched on and off for this model. A non-empty block marks the model as thinking-capable; an empty block does not.",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "style": { "enum": ["openai", "anthropic", "qwen", "off"], "description": "Wire style for the thinking control." },
+        "think_prompt_token": { "type": "string" },
+        "nothink_prompt_token": { "type": "string" },
+        "injection_point": { "type": "string" }
+      }
+    },
+    "sampling_non_thinking": {
+      "type": "object",
+      "description": "Optional. Sampler defaults used instead of `sampling` when the run's thinking mode is off (--no-think, or an area whose default is thinking off). Same fields as `sampling`.",
+      "additionalProperties": false,
+      "properties": {
+        "temperature":        { "type": "number" },
+        "top_p":              { "type": "number" },
+        "top_k":              { "type": "integer" },
+        "min_p":              { "type": "number" },
+        "presence_penalty":   { "type": "number" },
+        "repetition_penalty": { "type": "number" }
+      }
     },
     "sampling": {
       "type": "object",
@@ -67,7 +92,7 @@
     },
     "reasoning_effort_tiers": {
       "type": "object",
-      "description": "Optional. Explicit per-tier phase-1 budgets. Overrides any computed default. Use when ratio-based defaults don't fit the model.",
+      "description": "Optional. Per-tier thinking budgets for reference. Descriptive: not read by the fizbench client.",
       "additionalProperties": false,
       "properties": {
         "low":    { "type": "integer", "minimum": 1 },

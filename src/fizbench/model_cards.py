@@ -143,7 +143,7 @@ def card_is_thinking_capable(card: dict[str, Any] | None) -> bool:
     return isinstance(hint, str) and bool(hint)
 
 
-def card_sampling(card: dict[str, Any] | None) -> dict[str, Any]:
+def card_sampling(card: dict[str, Any] | None, think: bool | None = None) -> dict[str, Any]:
     """Return the card's ``sampling`` block, or ``{}`` when absent.
 
     The sampling block carries the model's recommended decode params
@@ -154,9 +154,19 @@ def card_sampling(card: dict[str, Any] | None) -> dict[str, Any]:
     ``--no-card-sampling`` opts out, and explicit ``--temperature`` /
     ``--top-p`` / ``--top-k`` override per field. Returns a fresh dict the
     caller may mutate.
+
+    When ``think is False`` (the run's effective mode is off: ``--no-think`` or an area default of off) and the card carries a
+    ``sampling_non_thinking`` block, that block is returned instead, so a model
+    whose card recommends different non-thinking sampling is not run with the
+    thinking recipe. ``think=None`` (mode not yet known) and
+    ``True`` use ``sampling``.
     """
     if not isinstance(card, dict):
         return {}
+    if think is False:
+        alt = card.get("sampling_non_thinking")
+        if isinstance(alt, dict):
+            return dict(alt)
     sampling = card.get("sampling")
     if isinstance(sampling, dict):
         return dict(sampling)
