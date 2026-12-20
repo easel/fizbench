@@ -66,7 +66,7 @@
     },
     "sampling_non_thinking": {
       "type": "object",
-      "description": "Optional. Sampler defaults used instead of `sampling` when thinking is explicitly disabled (--no-think). Same fields as `sampling`.",
+      "description": "Optional. Sampler defaults used instead of `sampling` when the run's thinking mode is off (--no-think, or an area whose default is thinking off). Same fields as `sampling`.",
       "additionalProperties": false,
       "properties": {
         "temperature":        { "type": "number" },

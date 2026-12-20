@@ -49,10 +49,10 @@ for the exact types.
 | `verified_at` | yes | ISO date these values were last checked. |
 | `max_tokens` | yes | The card's standard recommendation (descriptive; see above). |
 | `download_urls` | no | Map of variant tag (e.g. `Q4_K_M`, `bf16`) to GGUF download URL. Used by deployment tooling. |
-| `complex_problem_max_tokens` | no | For hard reasoning / benchmarking. Used to compute `x-high` and `max` effort tiers. |
+| `complex_problem_max_tokens` | no | The card's suggested cap for hard reasoning / benchmarking. Descriptive: fizbench does not read it. |
 | `sampling` | no | Recommended sampler defaults. |
-| `sampling_non_thinking` | no | Sampler defaults used instead of `sampling` when `--no-think` is passed explicitly. |
-| `reasoning_effort_tiers` | no | Explicit per-tier phase-1 budgets. Overrides any computed defaults. Use this when the ratio-based defaults don't fit the model. |
+| `sampling_non_thinking` | no | Sampler defaults used instead of `sampling` when the run's thinking mode is off (`--no-think`, or an area whose default is thinking off). |
+| `reasoning_effort_tiers` | no | Per-tier thinking budgets, for reference. Descriptive: fizbench does not read it. |
 | `hard_limit_reply_budget` | no | Tokens reserved after the thinking phase for the visible answer. |
 | `thinking_marker` | no | Text that ends the thinking phase (for example `</think>`), used to split reasoning from the answer. |
 | `thinking_terminator_hint` | no | Text that asks the model to stop thinking and answer, used when a thinking budget is enforced. |

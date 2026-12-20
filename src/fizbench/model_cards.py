@@ -155,10 +155,10 @@ def card_sampling(card: dict[str, Any] | None, think: bool | None = None) -> dic
     ``--top-p`` / ``--top-k`` override per field. Returns a fresh dict the
     caller may mutate.
 
-    When ``think is False`` (an explicit ``--no-think``) and the card carries a
+    When ``think is False`` (the run's effective mode is off: ``--no-think`` or an area default of off) and the card carries a
     ``sampling_non_thinking`` block, that block is returned instead, so a model
     whose card recommends different non-thinking sampling is not run with the
-    thinking recipe. ``think=None`` (mode left to the area default) and
+    thinking recipe. ``think=None`` (mode not yet known) and
     ``True`` use ``sampling``.
     """
     if not isinstance(card, dict):
