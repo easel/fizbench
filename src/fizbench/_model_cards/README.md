@@ -5,8 +5,10 @@ upstream model card (typically the HuggingFace README +
 `generation_config.json`).
 
 fizbench reads these through `fizbench.model_cards` to pick the
-thinking-control style, default sampler, and token caps for the model
-under test. CLI flags still override anything here. A card that a server
+thinking-control style, default sampler, and the thinking-budget reply
+reserve and terminator for the model under test. The token-limit fields
+(`max_tokens`, `complex_problem_max_tokens`, `reasoning_effort_tiers`) are
+descriptive: the request limit comes from the area default or `--max-tokens`. CLI flags still override anything here. A card that a server
 reports in `/props.model_card` takes precedence over the bundled one.
 See [docs/client-thinking-budget.md](../../../docs/client-thinking-budget.md)
 for the resolution order.
@@ -45,15 +47,16 @@ for the exact types.
 | `name` | yes | Display name; informational. |
 | `source` | yes | URL of the upstream card. |
 | `verified_at` | yes | ISO date these values were last checked. |
-| `max_tokens` | yes | The card's standard recommendation. |
+| `max_tokens` | yes | The card's standard recommendation (descriptive; see above). |
 | `download_urls` | no | Map of variant tag (e.g. `Q4_K_M`, `bf16`) to GGUF download URL. Used by deployment tooling. |
 | `complex_problem_max_tokens` | no | For hard reasoning / benchmarking. Used to compute `x-high` and `max` effort tiers. |
 | `sampling` | no | Recommended sampler defaults. |
+| `sampling_non_thinking` | no | Sampler defaults used instead of `sampling` when `--no-think` is passed explicitly. |
 | `reasoning_effort_tiers` | no | Explicit per-tier phase-1 budgets. Overrides any computed defaults. Use this when the ratio-based defaults don't fit the model. |
 | `hard_limit_reply_budget` | no | Tokens reserved after the thinking phase for the visible answer. |
 | `thinking_marker` | no | Text that ends the thinking phase (for example `</think>`), used to split reasoning from the answer. |
 | `thinking_terminator_hint` | no | Text that asks the model to stop thinking and answer, used when a thinking budget is enforced. |
-| `thinking_control` | no | How thinking is switched on and off. `style` is one of `openai`, `anthropic`, `qwen`, `off`; `think_prompt_token`, `nothink_prompt_token` and `injection_point` describe in-band tokens for models that use them. A card with `thinking_control` or `thinking_terminator_hint` counts as thinking-capable. |
+| `thinking_control` | no | How thinking is switched on and off. `style` is one of `openai`, `anthropic`, `qwen`, `off`; `think_prompt_token`, `nothink_prompt_token` and `injection_point` describe in-band tokens for models that use them. A non-empty `thinking_control` block or a non-empty `thinking_terminator_hint` makes a card thinking-capable; an empty `thinking_control` does not. |
 | `notes` | no | Free-form notes about provenance, caveats, or non-card-derived choices. |
 
 ## Validating a sidecar
