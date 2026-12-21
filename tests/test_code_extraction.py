@@ -77,7 +77,7 @@ def test_keyword_stub_is_not_glued_to_the_answer() -> None:
 
 def test_grader_version_recorded_for_coding_only() -> None:
     assert cli._grader_version("code") == f"code={humaneval.GRADER_VERSION}"
-    assert humaneval.GRADER_VERSION == 8
+    assert humaneval.GRADER_VERSION == 9
     assert cli._grader_version("gsm8k") is None
 
 
@@ -269,3 +269,42 @@ def test_code_after_a_marker_is_not_discarded(marker: str, fenced: bool) -> None
     )
     content = _fence(module) if fenced else module
     assert not humaneval.grade_humaneval_case(case, {"content": content})["pass"]
+
+
+FILTER = (
+    "def filter_by_substring(strings, substring):\n"
+    '''    """Keep matches.\n\n    Example:\n```\nfilter_by_substring(["ab"], "a")\n```\n    """\n'''
+    "    return [s for s in strings if substring in s]"
+)
+WRONG_FILTER = FILTER.replace("substring in s]", "substring not in s]")
+
+
+def _grade_filter(content: str) -> bool:
+    case = next(c for c in humaneval.load_humaneval_cases() if c["id"] == "filter_by_substring")
+    return humaneval.grade_humaneval_case(case, {"content": content})["pass"]
+
+
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [("~~~python", "~~~"), ("````python", "````"), ("~~~~", "~~~~~"), ("   ~~~ py title", "~~~")],
+)
+def test_commonmark_fences(opening: str, closing: str) -> None:
+    for code, expected in ((FILTER, True), (WRONG_FILTER, False)):
+        reply = f"Here is the function:\n{opening}\n{code}\n{closing}"
+        assert _grade_filter(reply) is expected
+
+
+@pytest.mark.parametrize(
+    ("opening", "not_closing"),
+    [("````python", "```"), ("~~~python", "```"), ("```python", "~~~")],
+)
+def test_other_or_shorter_delimiter_does_not_close(opening: str, not_closing: str) -> None:
+    # The would-be closer and the text after it stay inside the block.
+    reply = f"{opening}\n{FILTER}\n{not_closing}\nreturn 0"
+    assert not _grade_filter(reply)
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+def test_second_block_of_either_kind_is_ambiguous(fence: str) -> None:
+    reply = f"```python\n{FILTER}\n```\n{fence}python\nreturn 0\n{fence}"
+    assert not _grade_filter(reply)

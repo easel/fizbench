@@ -147,7 +147,7 @@ and [`docs/metrics.md`](docs/metrics.md).
 
 ### Coding answers and reasoning hosts
 
-The coding grader (version 8) accepts fenced or chat-formatted answers,
+The coding grader (version 9) accepts fenced or chat-formatted answers,
 continuations that repeat the prompt's last lines, and lost indentation where
 only one reading is possible. A reply must be the code itself or a single code block, with at most one
 lead-in line ending in a colon before it and nothing after it. Only exact

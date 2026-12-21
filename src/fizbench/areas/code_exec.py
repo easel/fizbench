@@ -30,7 +30,7 @@ from typing import Any
 
 from fizbench.areas._code_exec_worker import receive, send
 
-GRADER_VERSION = 8
+GRADER_VERSION = 9
 DEFAULT_EXEC_TIMEOUT_S = 5.0
 
 #: Token types carrying no executable code (item 152 sol S2 / Finding #6).
@@ -67,8 +67,9 @@ def _fragment_has_code(fragment: str) -> bool:
     return False
 
 
-_FENCE_OPEN_RE = re.compile(r"^([ \t]*)```+[ \t]*([^`]*)$")
-_FENCE_CLOSE_RE = re.compile(r"^[ \t]*```+[ \t]*$")
+#: CommonMark fences: up to three spaces, then three or more backticks or
+#: tildes. A backtick fence's info string may not contain a backtick.
+_FENCE_OPEN_RE = re.compile(r"^( {0,3})(`{3,}(?=[^`]*$)|~{3,})(.*)$")
 #: Delimited special tokens, in their exact forms. A run of them at the very end
 #: of a reply is transport residue; everything else is part of the answer.
 _SPECIAL_TOKENS = (
@@ -85,7 +86,7 @@ _SPECIAL_TOKENS = (
 def _is_code(line: str) -> bool:
     """True when a line reads as Python on its own, even a block opener."""
     stripped = line.strip()
-    if stripped.startswith("```"):
+    if stripped.startswith(("```", "~~~")):
         return False
     for source in (stripped, stripped + "\n    pass"):
         try:
@@ -129,12 +130,16 @@ def _split_fences(text: str) -> tuple[list[str], str, str]:
             (after if blocks else before).append(lines[i])
             i += 1
             continue
+        indent, fence, info = opened.groups()
+        # Only the same character, at least as long, closes the block.
+        closing = re.compile(rf" {{0,3}}{fence[0]}{{{len(fence)},}}[ \t]*\r?")
         end = i + 1
-        while end < len(lines) and not _FENCE_CLOSE_RE.match(lines[end].rstrip("\r")):
+        while end < len(lines) and not closing.fullmatch(lines[end]):
             end += 1
-        indent = opened.group(1)
-        block = "".join(f"{ln.removeprefix(indent)}\n" for ln in lines[i + 1 : end])
-        if opened.group(2).strip().lower() in ("python", "py", "python3") or block.strip():
+        unindent = re.compile(rf"^ {{0,{len(indent)}}}")
+        block = "".join(unindent.sub("", ln) + "\n" for ln in lines[i + 1 : end])
+        language = info.split()[0].lower() if info.split() else ""
+        if language in ("python", "py", "python3") or block.strip():
             blocks.append(block)
         i = end + 1
     return blocks, "\n".join(before), "\n".join(after)

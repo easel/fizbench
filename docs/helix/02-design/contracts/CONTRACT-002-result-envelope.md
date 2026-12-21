@@ -144,7 +144,7 @@ metrics and are not required for external smoke/level1 gates.
 ## Precedence and Compatibility
 
 - **schema_version**: bump when CanonicalResult shape changes consumers care about.
-- **grader_version**: bump per-area when extractor semantics change. Coding results record it (`code=8`, `code-exec=8`) in the area file and in envelope `metadata.grader_version`, with `reasoning_max_tokens` in the area file. Coding results without it predate version 4; regrade them before comparing.
+- **grader_version**: bump per-area when extractor semantics change. Coding results record it (`code=9`, `code-exec=9`) in the area file and in envelope `metadata.grader_version`, with `reasoning_max_tokens` in the area file. Coding results without it predate version 4; regrade them before comparing.
 - **Legacy vs current row keys**: normalize accepts both; new writes SHOULD use current keys (`case_id`, `pass`, `wall_seconds`).
 - **pass_rate units divergence**: historical area files may store percent; canonical path uses fraction. Consumers comparing raw area JSON MUST not assume unit without checking `schema_version` / producer version. Prefer regrade/normalize for cross-run compare.
 
