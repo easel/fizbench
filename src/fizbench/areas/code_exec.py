@@ -10,6 +10,7 @@ Stdlib-only — zero third-party runtime dependencies.
 
 from __future__ import annotations
 
+import ast
 import io
 import keyword
 import math
@@ -29,7 +30,7 @@ from typing import Any
 
 from fizbench.areas._code_exec_worker import receive, send
 
-GRADER_VERSION = 4
+GRADER_VERSION = 5
 DEFAULT_EXEC_TIMEOUT_S = 5.0
 
 #: Token types carrying no executable code (item 152 sol S2 / Finding #6).
@@ -71,18 +72,20 @@ _FENCE_CLOSE_RE = re.compile(r"^[ \t]*```+[ \t]*$")
 _PYTHON_LANGS = frozenset({"", "python", "py", "python3"})
 
 
-def _fenced_blocks(text: str) -> list[str]:
-    """Python (or unlabelled) fenced blocks in ``text``, in order.
+def _split_fences(text: str) -> tuple[list[str], str]:
+    """``(python_blocks, text_outside_fences)``; blocks are unlabelled or Python.
 
     An unclosed fence counts only when it opens the answer; a stray fence
     leaked after raw code is left for the trailing-line trimming to drop.
     """
     lines = text.split("\n")
     blocks: list[str] = []
+    outside: list[str] = []
     i = 0
     while i < len(lines):
         opened = _FENCE_OPEN_RE.match(lines[i].rstrip("\r"))
         if not opened:
+            outside.append(lines[i])
             i += 1
             continue
         end = i + 1
@@ -94,28 +97,89 @@ def _fenced_blocks(text: str) -> list[str]:
             indent = opened.group(1)
             blocks.append("".join(f"{ln.removeprefix(indent)}\n" for ln in lines[i + 1 : end]))
         i = end + 1
-    return blocks
+    return blocks, "\n".join(outside)
+
+
+def _definitions_lines(source: str, name: str) -> list[str]:
+    """Unindented ``def`` / ``class`` lines for ``name``."""
+    pattern = rf"^(?:async\s+)?(?:def|class)\s+{re.escape(name)}\b.*"
+    return re.findall(pattern, source, re.MULTILINE)
+
+
+def _definitions(source: str, name: str) -> list[str]:
+    """Distinct top-level definitions of ``name``.
+
+    Names inside strings or nested scopes do not count. Source that does not
+    parse is judged by its unindented ``def`` / ``class`` lines.
+    """
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return _definitions_lines(source, name)
+    kinds = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    found = [ast.dump(n) for n in tree.body if isinstance(n, kinds) and n.name == name]
+    return list(dict.fromkeys(found))
 
 
 def _defines(source: str, name: str) -> bool:
-    return bool(re.search(rf"^\s*(?:def|class)\s+{re.escape(name)}\b", source, re.MULTILINE))
+    return bool(_definitions(source, name))
 
 
-def _strip_markdown_fences(text: str, entry_point: str | None = None) -> str:
-    """Extract the answer code from a fenced or chat-formatted reply.
+def _is_usage_example(block: str, name: str) -> bool:
+    """True for a block that only calls ``name`` and so cannot be the answer."""
+    try:
+        tree = ast.parse(block)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    banned = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Return, ast.Yield)
+    if any(isinstance(n, banned) for n in ast.walk(tree)):
+        return False
+    return bool(tree.body) and all(
+        isinstance(statement, (ast.Import, ast.ImportFrom))
+        or any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(statement))
+        for statement in tree.body
+    )
 
-    Prefers the last block that defines ``entry_point`` (a later block is the
-    model's correction), otherwise the first block. Unfenced text is returned
-    unchanged.
+
+def _has_other_answer(text: str, entry_point: str | None) -> bool:
+    """True when discarded ``text`` holds code that competes with the answer."""
+    if entry_point and _definitions_lines(text, entry_point):
+        return True
+    return bool(re.search(r"^[ \t]+(?:return|yield)\b", text, re.MULTILINE))
+
+
+def _tail_competes(tail: str, entry_point: str | None) -> bool:
+    """True when trimmed lines hold a second answer, not merely leaked junk.
+
+    That is another definition, or more body code introduced by a sentence.
     """
-    blocks = _fenced_blocks(text or "")
+    lines = tail.splitlines()
+    for i, line in enumerate(lines):
+        if re.match(r"[A-Za-z]\S*(?:\s+\S+){2,}", line) and not _compiles(line):
+            return _has_other_answer("\n".join(lines[i:]), entry_point)
+    return bool(entry_point) and bool(_definitions_lines(tail, entry_point))
+
+
+def _answer_source(text: str, entry_point: str | None = None) -> str | None:
+    """The one source in a reply that is its answer, or ``None`` if ambiguous.
+
+    A fenced reply is judged on its single answer block: usage examples are
+    ignored, and two different blocks, or code outside the fences, make the
+    reply ambiguous. Unfenced text is returned unchanged.
+    """
+    blocks, outside = _split_fences(text)
     if not blocks:
-        return text or ""
-    if entry_point:
-        defining = [b for b in blocks if _defines(b, entry_point)]
-        if defining:
-            return defining[-1]
-    return blocks[0]
+        source = text
+    else:
+        name = entry_point or ""
+        answers = [b for b in blocks if not _is_usage_example(b, name)]
+        unique = list({b.strip(): b for b in answers}.values())
+        if len(unique) > 1 or _has_other_answer(outside, entry_point):
+            return None
+        source = unique[0] if unique else blocks[0]
+    if entry_point and len(_definitions(source, entry_point)) > 1:
+        return None
+    return source
 
 
 def _compiles(source: str) -> bool:
@@ -217,14 +281,56 @@ def _continuation_variants(prompt: str, candidate: str) -> Iterator[str]:
         yield head + _indented(lines, body_indent)
 
 
-def _trimmed(text: str) -> Iterator[str]:
-    """``text``, then ``text`` with up to 32 trailing lines removed."""
+def _trimmed(text: str, entry_point: str | None = None) -> Iterator[str]:
+    """``text``, then ``text`` with up to 32 trailing lines removed.
+
+    Trimming stops before it would discard a second answer.
+    """
     lines = text.splitlines(keepends=True)
     for trim in range(min(32, len(lines)) + 1):
         candidate = "".join(lines[: len(lines) - trim]) if trim else text
+        if trim and _tail_competes("".join(lines[len(lines) - trim :]), entry_point):
+            return
         # Comment-only and whitespace fragments carry no code (item 152).
         if candidate.strip() and _fragment_has_code(candidate):
             yield candidate
+
+
+def _with_prompt_imports(prompt: str, module: str) -> str:
+    """``module``, plus any prompt import it uses but does not bind itself."""
+    nodes = list(ast.walk(ast.parse(module)))
+    used = {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    bound = {
+        alias.asname or alias.name.split(".")[0]
+        for n in nodes
+        if isinstance(n, (ast.Import, ast.ImportFrom))
+        for alias in n.names
+    }
+    missing = []
+    for line in prompt.split("\n"):
+        if not re.match(r"(?:from\s+[\w.]+\s+)?import\s+[\w*]", line):
+            continue
+        try:
+            statement = ast.parse(line).body[0]
+        except SyntaxError:
+            continue
+        names = {a.asname or a.name.split(".")[0] for a in statement.names}
+        if (names - bound) & used:
+            missing.append(line + "\n")
+    if not missing:
+        return module
+    lines = module.splitlines(keepends=True)
+    # ``from __future__`` imports must stay first.
+    at = max(
+        (
+            n.end_lineno or 0
+            for n in nodes
+            if isinstance(n, ast.ImportFrom) and n.module == "__future__"
+        ),
+        default=0,
+    )
+    combined = "".join(lines[:at] + missing + lines[at:])
+    return combined if _compiles(combined) else module
 
 
 def _standalone_program(prompt: str, code: str, entry_point: str) -> str | None:
@@ -238,20 +344,12 @@ def _standalone_program(prompt: str, code: str, entry_point: str) -> str | None:
                 sources.append("".join(lines[i:]))
             break
     for source in sources:
-        for candidate in _trimmed(source):
+        for candidate in _trimmed(source, entry_point):
             if _compiles(candidate):
                 if not _defines(candidate, entry_point):
                     break
                 # A restated function often omits the prompt's imports.
-                imports = [
-                    ln
-                    for ln in prompt.split("\n")
-                    if re.match(r"(?:from\s+[\w.]+\s+)?import\s+[\w*]", ln)
-                    and ln not in candidate.split("\n")
-                ]
-                if imports:
-                    return "\n".join(imports) + "\n" + candidate
-                return candidate
+                return _with_prompt_imports(prompt, candidate)
     return None
 
 
@@ -265,34 +363,33 @@ def _assemble_program(
     """Build a compilable Python program from ``prompt`` + ``completion``.
 
     Handles:
-      * Fenced or chat-formatted answers.
+      * Fenced or chat-formatted answers with one unambiguous answer source.
       * Full-function/module responses when the model repeats ``def <entry_point>``.
       * Continuations that repeat the prompt's last lines or lose indentation
         where only one reading is possible.
       * Progressive trailing-garbage trimming (up to 32 lines).
 
     Returns ``(program_source, nonempty)`` where ``program_source`` is ``None``
-    when nothing compiles.
+    when the reply is ambiguous or nothing compiles.
     """
-    raw = completion or ""
-    extracted = _strip_markdown_fences(raw, entry_point)
-    if not extracted.strip():
+    code = _answer_source(completion or "", entry_point)
+    if code is None:
+        return None, True
+    if not code.strip():
         return None, False
 
-    # Fall back to the raw reply if the extracted block yields nothing.
-    for code in dict.fromkeys((extracted, raw)):
-        if entry_point and (kind == "code-exec" or _defines(code, entry_point)):
-            program = _standalone_program(prompt, code, entry_point)
-            if program is not None:
+    if entry_point and (kind == "code-exec" or _defines(code, entry_point)):
+        program = _standalone_program(prompt, code, entry_point)
+        if program is not None:
+            return program, True
+    for candidate in _trimmed(code, entry_point):
+        if kind == "code-exec":
+            variants: Iterable[str] = (prompt + sep + candidate for sep in ("", " ", "\n"))
+        else:
+            variants = _continuation_variants(prompt, candidate)
+        for program in variants:
+            if _compiles(program):
                 return program, True
-        for candidate in _trimmed(code):
-            if kind == "code-exec":
-                variants: Iterable[str] = (prompt + sep + candidate for sep in ("", " ", "\n"))
-            else:
-                variants = _continuation_variants(prompt, candidate)
-            for program in variants:
-                if _compiles(program):
-                    return program, True
 
     return None, True
 
@@ -478,7 +575,7 @@ def grade_code_exec(
             "status": "syntax_error",
             "given": "syntax_error",
             "correct": "unit-tests-pass",
-            "error": "failed to compile",
+            "error": "ambiguous answer or failed to compile",
             "exec_wall_ms": 0.0,
         }
 

@@ -80,16 +80,30 @@ def _grader_version(area: str) -> str | None:
     return None
 
 
+_ATTEMPT_USAGE_KEYS = (
+    "wall_seconds",
+    "prompt_tokens",
+    "completion_tokens",
+    "cached_read_tokens",
+    "reasoning_tokens",
+)
+
+
 def _run_case_with_reasoning_cap(
     runner: Callable[..., dict[str, Any]],
     area: str,
     reasoning_max_tokens: int | None,
+    *,
+    tracker: BudgetTracker | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
     """``run_case``, retried once at a higher cap on hosts that ignore think-off.
 
     The retry applies only to a coding case in think-off mode that was cut off
-    by the token cap after reasoning (or before emitting any answer).
+    by the token cap after reasoning (or before emitting any answer), and only
+    while ``tracker``'s budget allows another request. A retried row's usage and
+    wall time are the totals of both requests, so every export bills both;
+    ``first_attempt`` and ``retry_attempt`` keep them apart.
     """
     row = runner(**kwargs)
     if (
@@ -106,20 +120,20 @@ def _run_case_with_reasoning_cap(
         reasoned or not (row.get("content") or "").strip()
     ):
         return row
+    used = (row.get("prompt_tokens") or 0) + (row.get("completion_tokens") or 0)
+    if tracker is not None and not tracker.allow_retry(tokens=used):
+        row["retry_skipped"] = "budget"
+        return row
     retry = runner(**{**kwargs, "max_tokens": reasoning_max_tokens})
     retry["max_tokens"] = reasoning_max_tokens
     retry["max_tokens_escalated"] = True
     retry["first_attempt"] = {
-        key: row.get(key)
-        for key in (
-            "max_tokens",
-            "finish_reason",
-            "wall_seconds",
-            "prompt_tokens",
-            "completion_tokens",
-            "reasoning_tokens",
-        )
+        key: row.get(key) for key in ("max_tokens", "finish_reason", *_ATTEMPT_USAGE_KEYS)
     }
+    retry["retry_attempt"] = {key: retry.get(key) for key in _ATTEMPT_USAGE_KEYS}
+    for key in _ATTEMPT_USAGE_KEYS:
+        known = [v for v in (row.get(key), retry.get(key)) if v is not None]
+        retry[key] = sum(known) if known else None
     return retry
 
 
@@ -1503,6 +1517,19 @@ def main() -> int:
     )
     thinking_style = getattr(args, "thinking_style", "auto")
 
+    # Read by ``_do`` before a retry; stays None on the parallel path.
+    tracker: BudgetTracker | None = None
+    if (
+        args.max_wall_seconds is not None
+        or args.max_cases is not None
+        or args.max_total_tokens is not None
+    ) and args.parallel <= 1:
+        tracker = BudgetTracker(
+            max_wall_seconds=args.max_wall_seconds,
+            max_cases=args.max_cases,
+            max_total_tokens=args.max_total_tokens,
+        )
+
     def _do(idx_case):
         idx, case = idx_case
         if (
@@ -1523,6 +1550,7 @@ def main() -> int:
             run_case,
             args.area,
             args.reasoning_max_tokens,
+            tracker=tracker,
             url=args.url,
             case=case,
             timeout_s=args.timeout,
@@ -1558,17 +1586,6 @@ def main() -> int:
     # Phase 2B budget guard + resumable checkpoints (sequential path only).
     # The parallel path warns and ignores both (concurrent futures are
     # already in flight when a cap trips; Phase 3 follow-up).
-    tracker: BudgetTracker | None = None
-    if (
-        args.max_wall_seconds is not None
-        or args.max_cases is not None
-        or args.max_total_tokens is not None
-    ):
-        tracker = BudgetTracker(
-            max_wall_seconds=args.max_wall_seconds,
-            max_cases=args.max_cases,
-            max_total_tokens=args.max_total_tokens,
-        )
     completed_keys = load_completed_keys(args.resume) if args.resume is not None else set()
     resumed_skipped = 0
     if args.parallel > 1:
@@ -1641,10 +1658,7 @@ def main() -> int:
                 continue
             if tracker is not None:
                 tokens = (row.get("prompt_tokens") or 0) + (row.get("completion_tokens") or 0)
-                first = row.get("first_attempt") or {}
-                tokens += (first.get("prompt_tokens") or 0) + (first.get("completion_tokens") or 0)
-                wall = (row.get("wall_seconds") or 0) + (first.get("wall_seconds") or 0)
-                tracker.note_case(wall_seconds=wall, tokens=tokens)
+                tracker.note_case(wall_seconds=row.get("wall_seconds"), tokens=tokens)
             if args.resume is not None:
                 checkpoint_record = {k: v for k, v in row.items() if k not in ("_idx", "graded")}
                 append_checkpoint_row(

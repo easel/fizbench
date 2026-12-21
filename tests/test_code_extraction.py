@@ -1,4 +1,4 @@
-"""Grader v4: chat-formatted coding answers, and the reasoning-host cap.
+"""Coding grader: chat-formatted coding answers, and the reasoning-host cap.
 
 All answers here are invented. Wrong solutions must keep failing however they
 are formatted.
@@ -34,7 +34,6 @@ SHAPES = {
     "fenced_body": "```python\n    total = 0\n    for n in numbers:\n        if n {op} 0:\n            total += n\n    return total\n```",
     "chat_full_function": "Here is the function:\n\n```python\ndef total_positive(numbers: List[int]) -> int:\n    return sum(n for n in numbers if n {op} 0)\n```\n\nIt skips the rest.",
     "unfenced_chat": "Sure, here you go:\n\ndef total_positive(numbers):\n    return sum(n for n in numbers if n {op} 0)\n",
-    "later_block_corrects": "```python\ndef total_positive(numbers):\n    return 0\n```\nCorrected:\n```python\ndef total_positive(numbers):\n    return sum(n for n in numbers if n {op} 0)\n```",
     "usage_block_after": "```python\ndef total_positive(numbers):\n    return sum(n for n in numbers if n {op} 0)\n```\nUsage:\n```python\nprint(total_positive([1]))\n```",
 }
 
@@ -79,7 +78,7 @@ def test_keyword_stub_is_not_glued_to_the_answer() -> None:
 
 def test_grader_version_recorded_for_coding_only() -> None:
     assert cli._grader_version("code") == f"code={humaneval.GRADER_VERSION}"
-    assert humaneval.GRADER_VERSION == 4
+    assert humaneval.GRADER_VERSION == 5
     assert cli._grader_version("gsm8k") is None
 
 
@@ -121,3 +120,79 @@ def test_no_retry_otherwise(first: dict, area: str, cap: int | None, think: bool
     run, calls = _runner(first)
     cli._run_case_with_reasoning_cap(run, area, cap, max_tokens=2048, think=think)
     assert calls == [2048]
+
+
+GOOD_DEF = "def total_positive(numbers):\n    return sum(n for n in numbers if n > 0)\n"
+BAD_DEF = "def total_positive(numbers):\n    return 0\n"
+
+
+def _fence(code: str) -> str:
+    return f"```python\n{code}\n```"
+
+
+@pytest.mark.parametrize(
+    "completion",
+    [
+        # A wrong answer, then an explicitly excluded right one.
+        _fence("0") + "\nFor comparison only; use the first block.\n" + _fence(GOOD_DEF),
+        # A right example, then an incomplete final answer.
+        GOOD_DEF + "\nFinal answer:\n\n" + _fence("def total_positive(numbers):\n"),
+        _fence(GOOD_DEF) + "\nFinal answer:\n" + _fence("def total_positive(numbers):\n"),
+        GOOD_DEF + "\nFinal answer:\n\ndef total_positive(numbers):\n",
+        # Conflicting definitions, in either order.
+        _fence(GOOD_DEF) + "\nCorrected:\n" + _fence(BAD_DEF),
+        _fence(BAD_DEF) + "\nCorrected:\n" + _fence(GOOD_DEF),
+        GOOD_DEF + "\n" + BAD_DEF,
+        # A raw continuation with a competing fenced implementation.
+        " numbers:\n        pass\n    return total\nAlternative:\n" + _fence(GOOD_DEF),
+        # A raw continuation that restates a different final answer after prose.
+        " numbers:\n        if n > 0:\n            total += n\n    return total\n"
+        "No, the final answer is:\n    return 0\n",
+    ],
+)
+def test_conflicting_answers_fail(completion: str) -> None:
+    assert not _grade(completion)["ok"]
+
+
+@pytest.mark.parametrize(
+    "completion",
+    [
+        # The name inside a string or nested scope is not a second definition.
+        _fence(
+            GOOD_DEF.replace("    return", '    """\ndef total_positive(x):\n    """\n    return')
+        ),
+        _fence(GOOD_DEF) + "\nAgain, the same:\n" + _fence(GOOD_DEF),
+        _fence(GOOD_DEF) + "\n" + _fence("assert total_positive([1]) == 1"),
+    ],
+)
+def test_single_answer_with_harmless_extras_passes(completion: str) -> None:
+    assert _grade(completion)["ok"], _grade(completion)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        'EXAMPLE = """\ndef total_positive(numbers):\n"""',
+        "def wrapper():\n    def total_positive(numbers):\n        return 0",
+    ],
+)
+def test_quoted_or_nested_name_is_not_the_answer_block(block: str) -> None:
+    # Neither block displaces the real one; two candidate blocks are ambiguous.
+    assert not _grade(_fence(block) + "\n" + _fence(GOOD_DEF))["ok"]
+    assert not _grade(_fence(block))["ok"]
+
+
+@pytest.mark.parametrize("annotation", ["list", "List[int]"])
+def test_future_import_module_still_runs(annotation: str) -> None:
+    module = f"from __future__ import annotations\n\n{GOOD_DEF}".replace(
+        "(numbers)", f"(numbers: {annotation})"
+    )
+    result = _grade(_fence(module))
+    assert result["ok"], result
+
+
+def test_truncate_number_rejects_rounding() -> None:
+    case = next(c for c in humaneval.load_humaneval_cases() if c["id"] == "truncate_number")
+    grade = humaneval.grade_humaneval_case
+    assert grade(case, {"content": " number % 1.0"})["pass"]
+    assert not grade(case, {"content": " round(number % 1.0, 3)"})["pass"]

@@ -217,6 +217,7 @@ def _run_areas(
     forge_transport: str = "auto",
     max_ctx: int | None = None,
     max_ctx_source: str | None = None,
+    reasoning_max_tokens: int | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Iterate ``(area, n_cap)`` tuples, returning ``(summary_areas, aborted)``."""
     summary_areas: list[dict[str, Any]] = []
@@ -283,6 +284,8 @@ def _run_areas(
             "card_source": card_source,
             "card_stem": card_stem,
         }
+        if reasoning_max_tokens is not None:
+            std_kwargs["reasoning_max_tokens"] = reasoning_max_tokens
         if longctx_tier != "full":
             std_kwargs["longctx_tier"] = longctx_tier
         if area == "longctx" and max_ctx is not None:
@@ -372,6 +375,12 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         default=None,
         help="Per-request decode cap (overrides area default).",
+    )
+    ap.add_argument(
+        "--reasoning-max-tokens",
+        type=int,
+        default=None,
+        help="Coding areas with think off only: retry a cut-off case once at this cap.",
     )
     ap.add_argument(
         "--think",
@@ -601,6 +610,7 @@ def main(argv: list[str] | None = None) -> int:
             auth_header=auth_header,
             timeout=ns.timeout,
             max_tokens=ns.max_tokens,
+            reasoning_max_tokens=ns.reasoning_max_tokens,
             think=ns.think,
             temperature=ns.temperature,
             top_p=ns.top_p,

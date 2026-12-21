@@ -387,6 +387,8 @@ def normalize_result(raw: dict[str, Any], *, source_path: Path | None = None) ->
     metrics: dict[str, Any] = dict(raw.get("metrics") or {})
     metrics["pass_rate_unit"] = rate_unit
     metrics["declared_strict_pass_rate"] = declared_rate
+    if raw.get("reasoning_max_tokens") is not None:
+        metrics["reasoning_max_tokens"] = raw["reasoning_max_tokens"]
     skipped_ctx_count = len(rows) - len(scored_rows)
     if skipped_ctx_count:
         metrics["skipped_ctx_limit"] = skipped_ctx_count
