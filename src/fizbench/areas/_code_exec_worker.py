@@ -53,12 +53,48 @@ def _restrict_candidate() -> None:
     import socket
     import subprocess
     import sys
+    import sysconfig
 
     def blocked_network(*args: Any, **kwargs: Any) -> None:
         raise PermissionError("network access disabled in fizbench code-exec sandbox")
 
     def blocked_process(*args: Any, **kwargs: Any) -> None:
         raise PermissionError("process spawning disabled in fizbench code-exec sandbox")
+
+    # Deny file opens that resolve outside the sandbox working directory so the
+    # candidate cannot reach fixtures, answer keys, or host files. Interpreter
+    # stdlib stays readable so lazily imported modules keep working.
+    allowed_roots: list[str] = []
+    try:
+        allowed_roots.append(os.path.realpath(os.getcwd()))
+    except OSError:
+        pass
+    config_paths = sysconfig.get_paths()
+    for key in ("stdlib", "platstdlib"):
+        value = config_paths.get(key)
+        if value:
+            try:
+                allowed_roots.append(os.path.realpath(value))
+            except OSError:
+                pass
+
+    def blocked_filesystem(*args: Any, **kwargs: Any) -> None:
+        raise PermissionError("filesystem access outside the sandbox cwd disabled")
+
+    def guard_open(args: tuple[Any, ...]) -> None:
+        raw = args[0] if args else None
+        try:
+            path = os.fspath(raw)
+            if isinstance(path, (bytes, bytearray)):
+                path = os.fsdecode(path)
+            resolved = os.path.realpath(path)
+        except (TypeError, ValueError, OSError):
+            blocked_filesystem()
+            return
+        for root in allowed_roots:
+            if resolved == root or resolved.startswith(root + os.sep):
+                return
+        blocked_filesystem()
 
     process_events = {
         "subprocess.Popen",
@@ -77,6 +113,8 @@ def _restrict_candidate() -> None:
             blocked_network()
         if event in process_events:
             blocked_process()
+        if event == "open":
+            guard_open(args)
 
     sys.addaudithook(audit)
     _socket.socket = blocked_network
@@ -175,4 +213,8 @@ def _main(cpu_limit: int) -> None:
 if __name__ == "__main__":
     import sys
 
-    _main(int(sys.argv[1]))
+    cpu_limit = int(sys.argv[1])
+    # Drop the worker location and any inherited arguments before loading the
+    # candidate so sys.argv leaks no paths from the operator's machine.
+    sys.argv.clear()
+    _main(cpu_limit)

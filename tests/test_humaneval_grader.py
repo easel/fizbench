@@ -427,11 +427,16 @@ def test_code_exec_kills_process_group_grandchildren(monkeypatch, tmp_path, time
     # Start the sleeper from a trusted launcher before candidate restrictions apply.
     worker_path = tmp_path / "test_worker.py"
     worker_path.write_text(
-        "import runpy, subprocess, sys\n"
+        "import subprocess, sys\n"
         "from pathlib import Path\n"
         "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
         f"Path({str(pid_file)!r}).write_text(str(child.pid), encoding='utf-8')\n"
-        f"runpy.run_path({str(code_exec._WORKER_PATH)!r}, run_name='__main__')\n",
+        # Read the real worker source before candidate restrictions apply, then
+        # exec it in-place; the sandbox cwd cannot reach files outside itself.
+        f"_source = Path({str(code_exec._WORKER_PATH)!r}).read_text(encoding='utf-8')\n"
+        "sys.argv = ['_code_exec_worker', sys.argv[1]]\n"
+        "exec(compile(_source, '_code_exec_worker.py', 'exec'),"
+        " {'__name__': '__main__', '__file__': '_code_exec_worker.py'})\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(code_exec, "_WORKER_PATH", worker_path)
@@ -496,9 +501,14 @@ def test_code_exec_worker_survives_missing_resource_module(monkeypatch, tmp_path
 
     worker_path = tmp_path / "test_worker.py"
     worker_path.write_text(
-        "import runpy, sys\n"
+        "import sys\n"
+        # Read the real worker source before candidate restrictions apply; the
+        # sandbox cwd cannot reach files outside itself afterwards.
+        f"_source = open({str(code_exec._WORKER_PATH)!r}, encoding='utf-8').read()\n"
         "sys.modules['resource'] = None\n"
-        f"runpy.run_path({str(code_exec._WORKER_PATH)!r}, run_name='__main__')\n",
+        "sys.argv = ['_code_exec_worker', sys.argv[1]]\n"
+        "exec(compile(_source, '_code_exec_worker.py', 'exec'),"
+        " {'__name__': '__main__', '__file__': '_code_exec_worker.py'})\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(code_exec, "_WORKER_PATH", worker_path)
