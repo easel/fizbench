@@ -145,3 +145,43 @@ def test_snapshot_forwards_reasoning_cap(tmp_path: Path, monkeypatch) -> None:
         ]
     )  # fmt: skip
     assert seen["reasoning_max_tokens"] == 8192
+
+
+@pytest.mark.parametrize("missing", ["first", "retry"])
+def test_partial_usage_is_unknown_in_exports(tmp_path: Path, monkeypatch, missing: str) -> None:
+    broken = FIRST if missing == "first" else RETRY
+    for key in ("prompt_tokens", "completion_tokens", "cached_read_tokens"):
+        monkeypatch.setitem(broken, key, None)
+    _caps, payload = _run_cli(tmp_path, monkeypatch)
+    row = payload["rows"][0]
+    assert row["prompt_tokens"] is None and row["completion_tokens"] is None
+    assert "completion_tokens" in row["usage_incomplete"]
+    assert row["reasoning_tokens"] == 4500
+
+    with (tmp_path / "rows.csv").open() as handle:
+        csv_row = next(csv.DictReader(handle))
+    assert (csv_row["input_tokens"], csv_row["output_tokens"]) == ("", "")
+    assert '"completion_tokens": null' in (tmp_path / "envelope.json").read_text()
+    stats = report.load_snapshot(tmp_path / "code.json")[0]
+    assert "unknown" in report.fmt_summary_md("run", stats)
+
+
+def test_budget_counts_reported_tokens_when_totals_are_unknown() -> None:
+    row = {
+        "prompt_tokens": None,
+        "first_attempt": {"prompt_tokens": 100, "completion_tokens": 2048},
+        "retry_attempt": {"prompt_tokens": None, "completion_tokens": None},
+    }
+    assert cli._known_tokens(row) == 2148
+
+
+def test_report_shows_and_flags_decode_caps(tmp_path: Path) -> None:
+    paths = []
+    for name, cap in (("floor", 2048), ("paid", 8192)):
+        path = _area_file(tmp_path / f"{name}.json", "code=6")
+        path.write_text(json.dumps({**json.loads(path.read_text()), "max_tokens": cap}))
+        paths.append(path)
+    text = _compare(*paths)
+    assert "decode cap: code runs differ (2048, 8192)" in text
+    assert "| code=6 | 2048 | none |" in text
+    assert "decode cap" not in _compare(paths[0], paths[0])

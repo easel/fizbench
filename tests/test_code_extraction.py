@@ -34,7 +34,6 @@ SHAPES = {
     "fenced_body": "```python\n    total = 0\n    for n in numbers:\n        if n {op} 0:\n            total += n\n    return total\n```",
     "chat_full_function": "Here is the function:\n\n```python\ndef total_positive(numbers: List[int]) -> int:\n    return sum(n for n in numbers if n {op} 0)\n```\n\nIt skips the rest.",
     "unfenced_chat": "Sure, here you go:\n\ndef total_positive(numbers):\n    return sum(n for n in numbers if n {op} 0)\n",
-    "usage_block_after": "```python\ndef total_positive(numbers):\n    return sum(n for n in numbers if n {op} 0)\n```\nUsage:\n```python\nprint(total_positive([1]))\n```",
 }
 
 
@@ -78,7 +77,7 @@ def test_keyword_stub_is_not_glued_to_the_answer() -> None:
 
 def test_grader_version_recorded_for_coding_only() -> None:
     assert cli._grader_version("code") == f"code={humaneval.GRADER_VERSION}"
-    assert humaneval.GRADER_VERSION == 5
+    assert humaneval.GRADER_VERSION == 6
     assert cli._grader_version("gsm8k") is None
 
 
@@ -162,7 +161,7 @@ def test_conflicting_answers_fail(completion: str) -> None:
             GOOD_DEF.replace("    return", '    """\ndef total_positive(x):\n    """\n    return')
         ),
         _fence(GOOD_DEF) + "\nAgain, the same:\n" + _fence(GOOD_DEF),
-        _fence(GOOD_DEF) + "\n" + _fence("assert total_positive([1]) == 1"),
+        _fence(GOOD_DEF) + "\nIt skips negative numbers and zero.\n",
     ],
 )
 def test_single_answer_with_harmless_extras_passes(completion: str) -> None:
@@ -177,7 +176,7 @@ def test_single_answer_with_harmless_extras_passes(completion: str) -> None:
     ],
 )
 def test_quoted_or_nested_name_is_not_the_answer_block(block: str) -> None:
-    # Neither block displaces the real one; two candidate blocks are ambiguous.
+    # Two different blocks are ambiguous, and neither of these answers alone.
     assert not _grade(_fence(block) + "\n" + _fence(GOOD_DEF))["ok"]
     assert not _grade(_fence(block))["ok"]
 
@@ -196,3 +195,27 @@ def test_truncate_number_rejects_rounding() -> None:
     grade = humaneval.grade_humaneval_case
     assert grade(case, {"content": " number % 1.0"})["pass"]
     assert not grade(case, {"content": " round(number % 1.0, 3)"})["pass"]
+
+
+@pytest.mark.parametrize(
+    "completion",
+    [
+        _fence(GOOD_DEF) + "\nFinal answer:\nreturn 0",
+        _fence(GOOD_DEF) + "\nFinal answer:\n0",
+        _fence(GOOD_DEF) + "\nFinal answer:\n```python\n0",
+        _fence(GOOD_DEF) + "\n" + _fence("total_positive = lambda numbers: 0"),
+        _fence(GOOD_DEF) + "\n" + _fence("assert total_positive([1]) == 1"),
+        _fence(GOOD_DEF) + "\n```text\nreturn 0\n```",
+        GOOD_DEF + "\nFinal answer:\n    return 0",
+        GOOD_DEF + "\nFinal answer:\nreturn 0",
+        GOOD_DEF + "\nFinal answer:\n0",
+        "return 0\nOr, as a comparison:\n" + GOOD_DEF,
+    ],
+)
+def test_no_example_is_credited_over_the_final_answer(completion: str) -> None:
+    assert not _grade(completion)["ok"]
+
+
+def test_trailing_prose_and_stop_tokens_are_trimmed() -> None:
+    body = SHAPES["continuation"].format(op=">")
+    assert _grade(body + "\n\nThis adds only the positive values.\n<|im_end|>\n```")["ok"]

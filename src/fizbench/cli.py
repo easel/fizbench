@@ -131,10 +131,23 @@ def _run_case_with_reasoning_cap(
         key: row.get(key) for key in ("max_tokens", "finish_reason", *_ATTEMPT_USAGE_KEYS)
     }
     retry["retry_attempt"] = {key: retry.get(key) for key in _ATTEMPT_USAGE_KEYS}
+    # A total is known only when both attempts reported it; the per-attempt
+    # figures above keep whatever was reported.
+    incomplete = []
     for key in _ATTEMPT_USAGE_KEYS:
-        known = [v for v in (row.get(key), retry.get(key)) if v is not None]
-        retry[key] = sum(known) if known else None
+        values = (row.get(key), retry.get(key))
+        retry[key] = None if None in values else sum(values)
+        if None in values:
+            incomplete.append(key)
+    if incomplete:
+        retry["usage_incomplete"] = incomplete
     return retry
+
+
+def _known_tokens(row: dict[str, Any]) -> int:
+    """Tokens the row is known to have used, for the budget (a lower bound)."""
+    attempts = [row[k] for k in ("first_attempt", "retry_attempt") if k in row] or [row]
+    return sum((a.get("prompt_tokens") or 0) + (a.get("completion_tokens") or 0) for a in attempts)
 
 
 def _resolve_auth_header(args, *, on_empty: str = "error") -> str:
@@ -1657,8 +1670,7 @@ def main() -> int:
                 # (a later resume with a larger context should still run them).
                 continue
             if tracker is not None:
-                tokens = (row.get("prompt_tokens") or 0) + (row.get("completion_tokens") or 0)
-                tracker.note_case(wall_seconds=row.get("wall_seconds"), tokens=tokens)
+                tracker.note_case(wall_seconds=row.get("wall_seconds"), tokens=_known_tokens(row))
             if args.resume is not None:
                 checkpoint_record = {k: v for k, v in row.items() if k not in ("_idx", "graded")}
                 append_checkpoint_row(

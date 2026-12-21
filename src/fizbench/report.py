@@ -60,6 +60,8 @@ def _row_stats(canon: CanonicalResult) -> dict[str, Any]:
     provenance = {
         "grader_version": canon.grader_version or None,
         "reasoning_max_tokens": canon.metrics.get("reasoning_max_tokens"),
+        "max_tokens": canon.metrics.get("max_tokens"),
+        "usage_incomplete": canon.metrics.get("usage_incomplete") or [],
     }
     # client_abort (Tier-2 budgeted) rows are a SEPARATE mode — keep them out
     # of the single-pass pool entirely and surface them under `budgeted`.
@@ -129,6 +131,19 @@ def _grader_cell(area: str, stats: dict[str, Any]) -> str:
     return "unknown" if area in _CODING_AREAS else "—"
 
 
+def _cap_cell(stats: dict[str, Any]) -> str:
+    cap = stats.get("max_tokens")
+    return str(cap) if cap else "unknown"
+
+
+def _usage_cell(stats: dict[str, Any], key: str) -> str:
+    """A token total; ``partial`` marks a lower bound from a retried row."""
+    total = _fmt_opt_int(stats.get(f"{key}_total"))
+    if key not in stats.get("usage_incomplete", []):
+        return total
+    return "unknown" if total == "—" else f"≥{total} (partial)"
+
+
 def _retry_cell(stats: dict[str, Any]) -> str:
     cap = stats.get("reasoning_max_tokens")
     return f"once at {cap}" if cap else "none"
@@ -150,6 +165,9 @@ def _grader_warnings(snapshots: list[tuple[str, dict[str, dict[str, Any]], Any]]
                 f"⚠ grader: {area} scores come from different grader versions "
                 f"({', '.join(sorted(versions))}) and are not comparable."
             )
+        caps = {_cap_cell(s) for s in stats}
+        if len(caps) > 1:
+            warnings.append(f"⚠ decode cap: {area} runs differ ({', '.join(sorted(caps))}).")
         policies = {_retry_cell(s) for s in stats}
         if len(policies) > 1:
             warnings.append(f"⚠ retry policy: {area} runs differ ({', '.join(sorted(policies))}).")
@@ -400,8 +418,8 @@ def fmt_summary_md(
     lines.append("")
     lines += [
         "| area | n | pass | rate | wall_total | wall_median | ttft_median | "
-        "tok/s | decode_tps (median) | cached_tok | reasoning_tok | grader | retry |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "tok/s | decode_tps (median) | cached_tok | reasoning_tok | grader | cap | retry |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for area, s in sorted(snapshot.items()):
         lines.append(
@@ -410,9 +428,9 @@ def fmt_summary_md(
             f"{_fmt_opt_ms(s.get('ttft_median'))} | "
             f"{s['tok_per_s']:.1f} | "
             f"{s['decode_tps_median']:.1f} | "
-            f"{_fmt_opt_int(s.get('cached_read_tokens_total'))} | "
-            f"{_fmt_opt_int(s.get('reasoning_tokens_total'))} | "
-            f"{_grader_cell(area, s)} | {_retry_cell(s)} |"
+            f"{_usage_cell(s, 'cached_read_tokens')} | "
+            f"{_usage_cell(s, 'reasoning_tokens')} | "
+            f"{_grader_cell(area, s)} | {_cap_cell(s)} | {_retry_cell(s)} |"
         )
     warns = _grader_warnings([(name, snapshot, host)])
     if warns:
@@ -449,8 +467,8 @@ def fmt_compare_md(
             "",
             "| snapshot | host | n | pass | rate | wall_total | wall_median | "
             "ttft_median | tok/s | decode_tps (median) | cached_tok | reasoning_tok | "
-            "grader | retry |",
-            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+            "grader | cap | retry |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
         ]
         for name, snap, host in snapshots:
             host_label = _host_short(host)
@@ -458,7 +476,7 @@ def fmt_compare_md(
             s = snap.get(area)
             if not s:
                 lines.append(
-                    f"| {row_id} | {host_label} | — | — | — | — | — | — | — | — | — | — | — | — |"
+                    f"| {row_id} | {host_label} | — | — | — | — | — | — | — | — | — | — | — | — | — |"
                 )
                 continue
             lines.append(
@@ -466,9 +484,9 @@ def fmt_compare_md(
                 f"{s['wall_total']:.0f}s | {s['wall_median']:.1f}s | "
                 f"{_fmt_opt_ms(s.get('ttft_median'))} | "
                 f"{s['tok_per_s']:.1f} | {s['decode_tps_median']:.1f} | "
-                f"{_fmt_opt_int(s.get('cached_read_tokens_total'))} | "
-                f"{_fmt_opt_int(s.get('reasoning_tokens_total'))} | "
-                f"{_grader_cell(area, s)} | {_retry_cell(s)} |"
+                f"{_usage_cell(s, 'cached_read_tokens')} | "
+                f"{_usage_cell(s, 'reasoning_tokens')} | "
+                f"{_grader_cell(area, s)} | {_cap_cell(s)} | {_retry_cell(s)} |"
             )
     return "\n".join(lines)
 

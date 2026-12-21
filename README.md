@@ -147,9 +147,10 @@ and [`docs/metrics.md`](docs/metrics.md).
 
 ### Coding answers and reasoning hosts
 
-The coding grader (version 5) accepts fenced or chat-formatted answers,
+The coding grader (version 6) accepts fenced or chat-formatted answers,
 continuations that repeat the prompt's last lines, and lost indentation where
-only one reading is possible. A reply offering two different answers fails.
+only one reading is possible. A reply must hold one final answer, either raw text or a single code block;
+a second block, or code outside the block, fails.
 Scores from earlier grader versions are not
 comparable; `fizbench regrade <run-dir>` re-scores stored replies offline.
 
@@ -157,7 +158,8 @@ Some hosts ignore think-off and spend the 2048-token coding cap on reasoning.
 `--reasoning-max-tokens 8192` retries only those cut-off cases at the higher
 cap, if the run budget allows. The output records the cap and which rows were
 retried; a retried row's tokens and wall time are the totals of both requests.
-`fizbench report` shows each score's grader version and retry cap.
+A total is left empty when either attempt did not report it.
+`fizbench report` shows each score's grader version, decode cap and retry cap.
 
 ## Snapshot levels
 

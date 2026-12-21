@@ -1,13 +1,8 @@
-"""Tests for the humaneval area's parse-pass grader.
+"""Tests for the humaneval area's grader.
 
-The 2026-05-30 gemma full bench surfaced the trailing-garbage failure
-mode: gemma produced valid Python function bodies but appended
-chat-template artifacts (``return Falsestring``, leaked stop tokens,
-hallucinated tails). ``ast.parse`` on the prompt + full completion
-choked on the garbage and the grader marked the row failed even
-though the actual code was correct. Pass rate on the snapshot lifts
-1/10 → 8/10 once the grader tries progressive trim-from-end before
-giving up.
+The 2026-05-30 gemma full bench surfaced trailing chat-template artifacts
+after valid function bodies, so trailing non-code lines are trimmed. Trailing
+lines that read as code are part of the answer and are not trimmed.
 """
 
 from __future__ import annotations
@@ -26,11 +21,10 @@ def test_clean_completion_passes():
     assert g["strict_pass"] is True
 
 
-def test_completion_with_trailing_garbage_passes_after_trim():
-    """Regression for the 2026-05-30 gemma run: valid function body
-    followed by junk (``return Falsestring\n`` — a leaked stop token /
-    chat-template artifact). The grader must trim from the end and
-    pass on the prefix that parses."""
+def test_completion_with_trailing_chat_junk_passes_after_trim():
+    """A valid body followed by a leaked chat-template line passes: trailing
+    lines that are not code are trimmed. Code-like junk is left to fail, since
+    it cannot be told apart from a second answer."""
     prompt = "def has_close_elements(numbers, threshold):\n    "
     completion = (
         "for i in range(len(numbers)):\n"
@@ -38,7 +32,7 @@ def test_completion_with_trailing_garbage_passes_after_trim():
         "            if abs(numbers[i] - numbers[j]) < threshold:\n"
         "                return True\n"
         "    return False\n"
-        "  return Falsestring\n"  # trailing garbage with bad indent
+        "<|im_end|> assistant turn over\n"  # leaked chat-template junk
     )
     g = grade_completion(prompt, completion)
     assert g["graded_pass"] is True
