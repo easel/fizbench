@@ -30,7 +30,7 @@ from typing import Any
 
 from fizbench.areas._code_exec_worker import receive, send
 
-GRADER_VERSION = 6
+GRADER_VERSION = 7
 DEFAULT_EXEC_TIMEOUT_S = 5.0
 
 #: Token types carrying no executable code (item 152 sol S2 / Finding #6).
@@ -69,6 +69,14 @@ def _fragment_has_code(fragment: str) -> bool:
 
 _FENCE_OPEN_RE = re.compile(r"^([ \t]*)```+[ \t]*([^`]*)$")
 _FENCE_CLOSE_RE = re.compile(r"^[ \t]*```+[ \t]*$")
+#: A line opening with one of these ends the model's turn; ``thought`` alone is
+#: a channel marker gemma leaks.
+_END_OF_TURN_RE = re.compile(
+    r"^[ \t]*(?:<\|(?:im_end|endoftext|eot_id)\|>|<end_of_turn>|</s>|<eos>|thought[ \t]*$)",
+    re.MULTILINE,
+)
+#: Stop tokens and stray fence markers: the only text that may follow an answer.
+_JUNK_RE = re.compile(r"(?:\s|```+|<\|[^<>|]*\|>|</s>|<eos>|<end_of_turn>)*")
 
 
 def _is_code(line: str) -> bool:
@@ -85,23 +93,39 @@ def _is_code(line: str) -> bool:
     return False
 
 
-def _has_code(text: str) -> bool:
-    return any(_is_code(line) for line in text.split("\n"))
+def _is_junk(text: str) -> bool:
+    return _JUNK_RE.fullmatch(text) is not None
 
 
-def _split_fences(text: str) -> tuple[list[str], str]:
-    """``(fenced_blocks_holding_code, text_outside_fences)``.
+def _is_lead_in(text: str) -> bool:
+    """True for nothing, or one non-code line ending in a colon."""
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    return not lines or (len(lines) == 1 and lines[0].endswith(":") and not _is_code(lines[0]))
 
-    An unclosed fence runs to the end of the reply.
+
+def _before_end_of_turn(text: str) -> str:
+    """``text`` up to the first end-of-turn marker that follows some content."""
+    for marker in _END_OF_TURN_RE.finditer(text):
+        if text[: marker.start()].strip():
+            return text[: marker.start()]
+    return text
+
+
+def _split_fences(text: str) -> tuple[list[str], str, str]:
+    """``(blocks, text_before_the_first, unfenced_text_after_it)``.
+
+    A block counts if it is labelled Python, whatever it holds, or has any
+    content. An unclosed fence runs to the end of the reply.
     """
     lines = text.split("\n")
     blocks: list[str] = []
-    outside: list[str] = []
+    before: list[str] = []
+    after: list[str] = []
     i = 0
     while i < len(lines):
         opened = _FENCE_OPEN_RE.match(lines[i].rstrip("\r"))
         if not opened:
-            outside.append(lines[i])
+            (after if blocks else before).append(lines[i])
             i += 1
             continue
         end = i + 1
@@ -109,10 +133,10 @@ def _split_fences(text: str) -> tuple[list[str], str]:
             end += 1
         indent = opened.group(1)
         block = "".join(f"{ln.removeprefix(indent)}\n" for ln in lines[i + 1 : end])
-        if _has_code(block):
+        if opened.group(2).strip().lower() in ("python", "py", "python3") or not _is_junk(block):
             blocks.append(block)
         i = end + 1
-    return blocks, "\n".join(outside)
+    return blocks, "\n".join(before), "\n".join(after)
 
 
 def _definitions(source: str, name: str) -> list[str]:
@@ -138,15 +162,15 @@ def _defines(source: str, name: str) -> bool:
 def _answer_source(text: str, entry_point: str | None = None) -> str | None:
     """The reply's one final answer, or ``None`` when that is ambiguous.
 
-    With no fenced code the answer is the raw text. Otherwise it is the single
-    fenced block: a different second block, or any code outside the fences,
-    leaves no well-defined answer. Nothing falls back to another part of the
-    reply.
+    The answer is the raw text, or the only fenced block. A fenced reply may
+    add one lead-in line before the block and nothing but stop tokens after
+    it: any other text could be a competing answer, so it is not interpreted.
     """
-    blocks, outside = _split_fences(text)
+    text = _before_end_of_turn(text)
+    blocks, before, after = _split_fences(text)
     source = text
     if blocks:
-        if len({b.strip() for b in blocks}) > 1 or _has_code(outside):
+        if len(blocks) > 1 or not _is_lead_in(before) or not _is_junk(after):
             return None
         source = blocks[0]
     if entry_point and len(_definitions(source, entry_point)) > 1:
@@ -254,15 +278,11 @@ def _continuation_variants(prompt: str, candidate: str) -> Iterator[str]:
 
 
 def _trimmed(text: str) -> Iterator[str]:
-    """``text``, then ``text`` with trailing non-code lines removed.
-
-    Only chat junk (prose, stop tokens, stray fences) may be dropped, up to 32
-    lines; a trailing line that reads as code is part of the answer.
-    """
+    """``text``, then ``text`` with trailing stop tokens and stray fences removed."""
     lines = text.splitlines(keepends=True)
-    for trim in range(min(32, len(lines)) + 1):
+    for trim in range(len(lines) + 1):
         candidate = "".join(lines[: len(lines) - trim]) if trim else text
-        if trim and _is_code(lines[len(lines) - trim]):
+        if trim and not _is_junk(lines[len(lines) - trim]):
             return
         # Comment-only and whitespace fragments carry no code (item 152).
         if candidate.strip() and _fragment_has_code(candidate):
@@ -309,11 +329,11 @@ def _with_prompt_imports(prompt: str, module: str) -> str:
 def _standalone_program(prompt: str, code: str, entry_point: str) -> str | None:
     """A full definition of ``entry_point`` in the answer, or ``None``."""
     sources = [code]
-    # Unfenced chat prose ahead of the code may be dropped; code may not.
+    # An unfenced reply may open with one lead-in line.
     lines = code.splitlines(keepends=True)
     for i, line in enumerate(lines):
         if re.match(r"(?:from\s|import\s|def\s|class\s|@)", line):
-            if i and not _has_code("".join(lines[:i])):
+            if i and _is_lead_in("".join(lines[:i])):
                 sources.append("".join(lines[i:]))
             break
     for source in sources:
@@ -340,7 +360,7 @@ def _assemble_program(
       * Full-function/module responses when the model repeats ``def <entry_point>``.
       * Continuations that repeat the prompt's last lines or lose indentation
         where only one reading is possible.
-      * Trimming of trailing non-code lines (up to 32).
+      * Cutting at end-of-turn markers and trimming stray trailing fences.
 
     Returns ``(program_source, nonempty)`` where ``program_source`` is ``None``
     when the reply is ambiguous or nothing compiles.

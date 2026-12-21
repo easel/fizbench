@@ -32,7 +32,7 @@ SHAPES = {
     "body_first_line_stripped": "result = [n for n in numbers if n {op} 0]\n    return sum(result)",
     "body_indented": "    return sum(n for n in numbers if n {op} 0)",
     "fenced_body": "```python\n    total = 0\n    for n in numbers:\n        if n {op} 0:\n            total += n\n    return total\n```",
-    "chat_full_function": "Here is the function:\n\n```python\ndef total_positive(numbers: List[int]) -> int:\n    return sum(n for n in numbers if n {op} 0)\n```\n\nIt skips the rest.",
+    "chat_full_function": "Here is the function:\n\n```python\ndef total_positive(numbers: List[int]) -> int:\n    return sum(n for n in numbers if n {op} 0)\n```",
     "unfenced_chat": "Sure, here you go:\n\ndef total_positive(numbers):\n    return sum(n for n in numbers if n {op} 0)\n",
 }
 
@@ -77,7 +77,7 @@ def test_keyword_stub_is_not_glued_to_the_answer() -> None:
 
 def test_grader_version_recorded_for_coding_only() -> None:
     assert cli._grader_version("code") == f"code={humaneval.GRADER_VERSION}"
-    assert humaneval.GRADER_VERSION == 6
+    assert humaneval.GRADER_VERSION == 7
     assert cli._grader_version("gsm8k") is None
 
 
@@ -160,8 +160,7 @@ def test_conflicting_answers_fail(completion: str) -> None:
         _fence(
             GOOD_DEF.replace("    return", '    """\ndef total_positive(x):\n    """\n    return')
         ),
-        _fence(GOOD_DEF) + "\nAgain, the same:\n" + _fence(GOOD_DEF),
-        _fence(GOOD_DEF) + "\nIt skips negative numbers and zero.\n",
+        "Here is the function:\n" + _fence(GOOD_DEF) + "\n<|im_end|>",
     ],
 )
 def test_single_answer_with_harmless_extras_passes(completion: str) -> None:
@@ -216,6 +215,39 @@ def test_no_example_is_credited_over_the_final_answer(completion: str) -> None:
     assert not _grade(completion)["ok"]
 
 
-def test_trailing_prose_and_stop_tokens_are_trimmed() -> None:
+def test_trailing_stop_tokens_are_trimmed() -> None:
     body = SHAPES["continuation"].format(op=">")
-    assert _grade(body + "\n\nThis adds only the positive values.\n<|im_end|>\n```")["ok"]
+    assert _grade(body + "\n\n<|im_end|>\n```")["ok"]
+    assert not _grade(body + "\n\nThis adds only the positive values.")["ok"]
+
+
+@pytest.mark.parametrize(
+    "final",
+    [
+        "[\n]",
+        "```python\n[\n]\n```",
+        "```\n[\n]\n```",
+        "```python\n# TODO: implement\n```",
+        "```python\nreturn (\n```",
+        "```python\n```",
+        "return (",
+        "result = sum(\n    value for value in",
+    ],
+)
+@pytest.mark.parametrize("fenced_example", [True, False])
+def test_multiline_or_incomplete_final_answer_is_not_discarded(
+    final: str, fenced_example: bool
+) -> None:
+    example = _fence(GOOD_DEF) if fenced_example else GOOD_DEF
+    assert not _grade(f"Example:\n{example}\nFinal answer:\n{final}")["ok"]
+
+
+def test_multiline_empty_list_after_shipped_example_fails() -> None:
+    case = next(c for c in humaneval.load_humaneval_cases() if c["id"] == "filter_by_substring")
+    example = _fence(
+        "def filter_by_substring(strings, substring):\n"
+        "    return [s for s in strings if substring in s]"
+    )
+    grade = humaneval.grade_humaneval_case
+    assert grade(case, {"content": example})["pass"]
+    assert not grade(case, {"content": f"Example:\n{example}\nFinal answer:\n[\n]"})["pass"]

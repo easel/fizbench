@@ -163,7 +163,8 @@ def test_partial_usage_is_unknown_in_exports(tmp_path: Path, monkeypatch, missin
     assert (csv_row["input_tokens"], csv_row["output_tokens"]) == ("", "")
     assert '"completion_tokens": null' in (tmp_path / "envelope.json").read_text()
     stats = report.load_snapshot(tmp_path / "code.json")[0]
-    assert "unknown" in report.fmt_summary_md("run", stats)
+    cells = report.fmt_summary_md("run", stats).split("\n| code |")[1].split("|")
+    assert cells[6].strip() == "unknown"  # tok/s
 
 
 def test_budget_counts_reported_tokens_when_totals_are_unknown() -> None:

@@ -144,6 +144,12 @@ def _usage_cell(stats: dict[str, Any], key: str) -> str:
     return "unknown" if total == "—" else f"≥{total} (partial)"
 
 
+def _throughput_cell(stats: dict[str, Any]) -> str:
+    if "completion_tokens" in stats.get("usage_incomplete", []):
+        return "unknown"
+    return f"{stats['tok_per_s']:.1f}"
+
+
 def _retry_cell(stats: dict[str, Any]) -> str:
     cap = stats.get("reasoning_max_tokens")
     return f"once at {cap}" if cap else "none"
@@ -426,7 +432,7 @@ def fmt_summary_md(
             f"| {area} | {s['n']} | {s['pass']} | {s['rate']:.1f}% | "
             f"{s['wall_total']:.0f}s | {s['wall_median']:.1f}s | "
             f"{_fmt_opt_ms(s.get('ttft_median'))} | "
-            f"{s['tok_per_s']:.1f} | "
+            f"{_throughput_cell(s)} | "
             f"{s['decode_tps_median']:.1f} | "
             f"{_usage_cell(s, 'cached_read_tokens')} | "
             f"{_usage_cell(s, 'reasoning_tokens')} | "
@@ -483,7 +489,7 @@ def fmt_compare_md(
                 f"| {row_id} | {host_label} | {s['n']} | {s['pass']} | {s['rate']:.1f}% | "
                 f"{s['wall_total']:.0f}s | {s['wall_median']:.1f}s | "
                 f"{_fmt_opt_ms(s.get('ttft_median'))} | "
-                f"{s['tok_per_s']:.1f} | {s['decode_tps_median']:.1f} | "
+                f"{_throughput_cell(s)} | {s['decode_tps_median']:.1f} | "
                 f"{_usage_cell(s, 'cached_read_tokens')} | "
                 f"{_usage_cell(s, 'reasoning_tokens')} | "
                 f"{_grader_cell(area, s)} | {_cap_cell(s)} | {_retry_cell(s)} |"
