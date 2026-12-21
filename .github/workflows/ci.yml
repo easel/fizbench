@@ -17,6 +17,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install uv
         uses: astral-sh/setup-uv@v3
@@ -34,6 +36,19 @@ jobs:
 
       - name: Type-check format
         run: uv run ruff format --check src tests scripts
+
+      - name: Comment gate (check-comments)
+        if: matrix.python-version == '3.12'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            ./scripts/check-comments.sh "origin/$PR_BASE_REF"
+          else
+            ./scripts/check-comments.sh "$BEFORE_SHA"
+          fi
 
       - name: Test
         run: uv run pytest tests/ -v
