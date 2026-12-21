@@ -500,6 +500,62 @@ def test_cli_resume_restores_rows_into_export(mock_openai_server, tmp_path):
     assert all(row[rows[0].index("review_rounds")] == "0" for row in rows[1:])
 
 
+def test_cli_resume_keeps_stored_verdict_when_completion_was_scrubbed(
+    mock_openai_server, tmp_path
+):
+    """A coding checkpoint record has no ``content``, so the stored verdict must win.
+
+    ``append_checkpoint_row`` scrubs ``content`` (CONTRACT-003 §2), so a resumed
+    coding row arrives with no completion text. Regrading that empty string turns
+    a previously passing case into an "empty" failure and collapses the pass rate.
+    """
+    url, _captured, _server = mock_openai_server
+    from fizbench.cli import AREAS
+
+    case_id = str(AREAS["code-exec"]["load"]()[0]["id"])
+    ckpt = tmp_path / "ckpt.jsonl"
+    append_checkpoint_row(
+        ckpt,
+        {
+            "area": "code-exec",
+            "case_id": case_id,
+            "pass": True,
+            "record": {
+                "case_id": case_id,
+                "pass": True,
+                "wall_seconds": 1.5,
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                # No "content": the exporter scrubbed it on the way in.
+                "graded": {"correct": "unit-tests-pass", "status": "passed"},
+            },
+        },
+    )
+    out_json = tmp_path / "resumed.json"
+    proc = _run_cli(
+        "--areas",
+        "code-exec",
+        "--url",
+        url,
+        "--model",
+        "mock-model",
+        "--timeout",
+        "10",
+        "--questions",
+        "1",
+        "--resume",
+        str(ckpt),
+        "--json-out",
+        str(out_json),
+    )
+    assert proc.returncode in (0, 1), proc.stderr
+    payload = json.loads(out_json.read_text())
+    assert payload["n"] == 1
+    row = payload["rows"][0]
+    assert row["pass"] is True, row
+    assert row["graded"].get("status") != "empty"
+
+
 def test_cli_parallel_warns_budget_and_resume_ignored(mock_openai_server, tmp_path):
     """--parallel > 1 must WARN when budget/resume flags are set (P1-5)."""
     url, captured, _server = mock_openai_server
