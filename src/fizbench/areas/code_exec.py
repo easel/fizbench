@@ -30,7 +30,7 @@ from typing import Any
 
 from fizbench.areas._code_exec_worker import receive, send
 
-GRADER_VERSION = 7
+GRADER_VERSION = 8
 DEFAULT_EXEC_TIMEOUT_S = 5.0
 
 #: Token types carrying no executable code (item 152 sol S2 / Finding #6).
@@ -69,14 +69,17 @@ def _fragment_has_code(fragment: str) -> bool:
 
 _FENCE_OPEN_RE = re.compile(r"^([ \t]*)```+[ \t]*([^`]*)$")
 _FENCE_CLOSE_RE = re.compile(r"^[ \t]*```+[ \t]*$")
-#: A line opening with one of these ends the model's turn; ``thought`` alone is
-#: a channel marker gemma leaks.
-_END_OF_TURN_RE = re.compile(
-    r"^[ \t]*(?:<\|(?:im_end|endoftext|eot_id)\|>|<end_of_turn>|</s>|<eos>|thought[ \t]*$)",
-    re.MULTILINE,
+#: Delimited special tokens, in their exact forms. A run of them at the very end
+#: of a reply is transport residue; everything else is part of the answer.
+_SPECIAL_TOKENS = (
+    "<|im_end|>",
+    "<|endoftext|>",
+    "<|eot_id|>",
+    "<|end|>",
+    "<end_of_turn>",
+    "<eos>",
+    "</s>",
 )
-#: Stop tokens and stray fence markers: the only text that may follow an answer.
-_JUNK_RE = re.compile(r"(?:\s|```+|<\|[^<>|]*\|>|</s>|<eos>|<end_of_turn>)*")
 
 
 def _is_code(line: str) -> bool:
@@ -93,22 +96,20 @@ def _is_code(line: str) -> bool:
     return False
 
 
-def _is_junk(text: str) -> bool:
-    return _JUNK_RE.fullmatch(text) is not None
+def _strip_special_tokens(text: str) -> str:
+    """``text`` without the special tokens that end it."""
+    end = text.rstrip()
+    while end.endswith(_SPECIAL_TOKENS):
+        token = next(t for t in _SPECIAL_TOKENS if end.endswith(t))
+        end = end[: -len(token)].rstrip()
+        text = end
+    return text
 
 
 def _is_lead_in(text: str) -> bool:
     """True for nothing, or one non-code line ending in a colon."""
     lines = [line.strip() for line in text.split("\n") if line.strip()]
     return not lines or (len(lines) == 1 and lines[0].endswith(":") and not _is_code(lines[0]))
-
-
-def _before_end_of_turn(text: str) -> str:
-    """``text`` up to the first end-of-turn marker that follows some content."""
-    for marker in _END_OF_TURN_RE.finditer(text):
-        if text[: marker.start()].strip():
-            return text[: marker.start()]
-    return text
 
 
 def _split_fences(text: str) -> tuple[list[str], str, str]:
@@ -133,7 +134,7 @@ def _split_fences(text: str) -> tuple[list[str], str, str]:
             end += 1
         indent = opened.group(1)
         block = "".join(f"{ln.removeprefix(indent)}\n" for ln in lines[i + 1 : end])
-        if opened.group(2).strip().lower() in ("python", "py", "python3") or not _is_junk(block):
+        if opened.group(2).strip().lower() in ("python", "py", "python3") or block.strip():
             blocks.append(block)
         i = end + 1
     return blocks, "\n".join(before), "\n".join(after)
@@ -163,14 +164,14 @@ def _answer_source(text: str, entry_point: str | None = None) -> str | None:
     """The reply's one final answer, or ``None`` when that is ambiguous.
 
     The answer is the raw text, or the only fenced block. A fenced reply may
-    add one lead-in line before the block and nothing but stop tokens after
-    it: any other text could be a competing answer, so it is not interpreted.
+    add one lead-in line before the block and nothing after it: any other text
+    could be a competing answer, so it is not interpreted.
     """
-    text = _before_end_of_turn(text)
+    text = _strip_special_tokens(text)
     blocks, before, after = _split_fences(text)
     source = text
     if blocks:
-        if len(blocks) > 1 or not _is_lead_in(before) or not _is_junk(after):
+        if len(blocks) > 1 or not _is_lead_in(before) or after.strip():
             return None
         source = blocks[0]
     if entry_point and len(_definitions(source, entry_point)) > 1:
@@ -277,18 +278,6 @@ def _continuation_variants(prompt: str, candidate: str) -> Iterator[str]:
         yield head + _indented(lines, body_indent)
 
 
-def _trimmed(text: str) -> Iterator[str]:
-    """``text``, then ``text`` with trailing stop tokens and stray fences removed."""
-    lines = text.splitlines(keepends=True)
-    for trim in range(len(lines) + 1):
-        candidate = "".join(lines[: len(lines) - trim]) if trim else text
-        if trim and not _is_junk(lines[len(lines) - trim]):
-            return
-        # Comment-only and whitespace fragments carry no code (item 152).
-        if candidate.strip() and _fragment_has_code(candidate):
-            yield candidate
-
-
 def _with_prompt_imports(prompt: str, module: str) -> str:
     """``module``, plus any prompt import it uses but does not bind itself."""
     nodes = list(ast.walk(ast.parse(module)))
@@ -337,12 +326,9 @@ def _standalone_program(prompt: str, code: str, entry_point: str) -> str | None:
                 sources.append("".join(lines[i:]))
             break
     for source in sources:
-        for candidate in _trimmed(source):
-            if _compiles(candidate):
-                if not _defines(candidate, entry_point):
-                    break
-                # A restated function often omits the prompt's imports.
-                return _with_prompt_imports(prompt, candidate)
+        if _compiles(source) and _defines(source, entry_point):
+            # A restated function often omits the prompt's imports.
+            return _with_prompt_imports(prompt, source)
     return None
 
 
@@ -360,7 +346,7 @@ def _assemble_program(
       * Full-function/module responses when the model repeats ``def <entry_point>``.
       * Continuations that repeat the prompt's last lines or lose indentation
         where only one reading is possible.
-      * Cutting at end-of-turn markers and trimming stray trailing fences.
+      * Removing exact special tokens from the very end of the reply.
 
     Returns ``(program_source, nonempty)`` where ``program_source`` is ``None``
     when the reply is ambiguous or nothing compiles.
@@ -375,14 +361,15 @@ def _assemble_program(
         program = _standalone_program(prompt, code, entry_point)
         if program is not None:
             return program, True
-    for candidate in _trimmed(code):
-        if kind == "code-exec":
-            variants: Iterable[str] = (prompt + sep + candidate for sep in ("", " ", "\n"))
-        else:
-            variants = _continuation_variants(prompt, candidate)
-        for program in variants:
-            if _compiles(program):
-                return program, True
+    if not _fragment_has_code(code):
+        return None, True
+    if kind == "code-exec":
+        variants: Iterable[str] = (prompt + sep + code for sep in ("", " ", "\n"))
+    else:
+        variants = _continuation_variants(prompt, code)
+    for program in variants:
+        if _compiles(program):
+            return program, True
 
     return None, True
 

@@ -77,7 +77,7 @@ def test_keyword_stub_is_not_glued_to_the_answer() -> None:
 
 def test_grader_version_recorded_for_coding_only() -> None:
     assert cli._grader_version("code") == f"code={humaneval.GRADER_VERSION}"
-    assert humaneval.GRADER_VERSION == 7
+    assert humaneval.GRADER_VERSION == 8
     assert cli._grader_version("gsm8k") is None
 
 
@@ -215,10 +215,14 @@ def test_no_example_is_credited_over_the_final_answer(completion: str) -> None:
     assert not _grade(completion)["ok"]
 
 
-def test_trailing_stop_tokens_are_trimmed() -> None:
+def test_only_exact_special_tokens_at_the_end_are_removed() -> None:
     body = SHAPES["continuation"].format(op=">")
-    assert _grade(body + "\n\n<|im_end|>\n```")["ok"]
-    assert not _grade(body + "\n\nThis adds only the positive values.")["ok"]
+    assert _grade(body + "\n<|im_end|>")["ok"]
+    assert _grade(body + "</s> <eos>\n")["ok"]
+    for tail in ("\n<|im_end|> more", "\n```", "\nthought", "\n<|made up|>", "\nDone."):
+        result = _grade(body + tail)
+        # ``thought`` is valid Python, so it stays in the program that runs.
+        assert result["ok"] is False, (tail, result)
 
 
 @pytest.mark.parametrize(
@@ -251,3 +255,17 @@ def test_multiline_empty_list_after_shipped_example_fails() -> None:
     grade = humaneval.grade_humaneval_case
     assert grade(case, {"content": example})["pass"]
     assert not grade(case, {"content": f"Example:\n{example}\nFinal answer:\n[\n]"})["pass"]
+
+
+@pytest.mark.parametrize("fenced", [False, True])
+@pytest.mark.parametrize("marker", ["thought", "<|im_end|>", "</s>"])
+def test_code_after_a_marker_is_not_discarded(marker: str, fenced: bool) -> None:
+    case = next(c for c in humaneval.load_humaneval_cases() if c["id"] == "filter_by_substring")
+    module = (
+        "def filter_by_substring(strings, substring):\n"
+        "    return [s for s in strings if substring in s]\n\n"
+        f"thought = None\n{marker}\n"
+        "filter_by_substring = lambda strings, substring: []"
+    )
+    content = _fence(module) if fenced else module
+    assert not humaneval.grade_humaneval_case(case, {"content": content})["pass"]
