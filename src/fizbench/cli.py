@@ -14,6 +14,7 @@ import os
 import statistics
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -67,6 +68,59 @@ class _AuthEnvEmpty(Exception):
     Carries the formatted, user-facing message so each call site can route it
     through its own error path (``ap.error`` vs ``print + return 2``).
     """
+
+
+_CODING_AREAS = ("code", "code-exec")
+
+
+def _grader_version(area: str) -> str | None:
+    """Grader tag recorded with coding results, matching ``regrade``'s form."""
+    if area in _CODING_AREAS:
+        return f"{area}={humaneval.GRADER_VERSION}"
+    return None
+
+
+def _run_case_with_reasoning_cap(
+    runner: Callable[..., dict[str, Any]],
+    area: str,
+    reasoning_max_tokens: int | None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """``run_case``, retried once at a higher cap on hosts that ignore think-off.
+
+    The retry applies only to a coding case in think-off mode that was cut off
+    by the token cap after reasoning (or before emitting any answer).
+    """
+    row = runner(**kwargs)
+    if (
+        reasoning_max_tokens is None
+        or area not in _CODING_AREAS
+        or kwargs["think"]
+        or reasoning_max_tokens <= kwargs["max_tokens"]
+    ):
+        return row
+    row["max_tokens"] = kwargs["max_tokens"]
+    row["max_tokens_escalated"] = False
+    reasoned = bool(row.get("reasoning_tokens") or row.get("reasoning_content"))
+    if row.get("finish_reason") not in ("length", "max_tokens") or not (
+        reasoned or not (row.get("content") or "").strip()
+    ):
+        return row
+    retry = runner(**{**kwargs, "max_tokens": reasoning_max_tokens})
+    retry["max_tokens"] = reasoning_max_tokens
+    retry["max_tokens_escalated"] = True
+    retry["first_attempt"] = {
+        key: row.get(key)
+        for key in (
+            "max_tokens",
+            "finish_reason",
+            "wall_seconds",
+            "prompt_tokens",
+            "completion_tokens",
+            "reasoning_tokens",
+        )
+    }
+    return retry
 
 
 def _resolve_auth_header(args, *, on_empty: str = "error") -> str:
@@ -359,7 +413,7 @@ def _phase2_export(
                     "reasoning_tokens": r.get("reasoning_tokens"),
                 },
                 "metadata": {
-                    "grader_version": __version__,
+                    "grader_version": _grader_version(area) or __version__,
                     "thinking_style": row_style,
                     "think": r.get("think") if isinstance(r.get("think"), bool) else think,
                     "quant": None,
@@ -800,6 +854,14 @@ def main() -> int:
         type=int,
         default=None,
         help="Per-request decode cap (overrides area default).",
+    )
+    ap.add_argument(
+        "--reasoning-max-tokens",
+        type=int,
+        default=None,
+        help="Coding areas with think off only: retry a case once at this cap "
+        "(e.g. 8192) when a host ignores think-off and the reply is cut off. "
+        "Recorded in the run output.",
     )
     ap.add_argument("--think", dest="think", action="store_true", default=None)
     ap.add_argument("--no-think", dest="think", action="store_false")
@@ -1457,7 +1519,10 @@ def main() -> int:
             graded = row["graded"]
             row["_idx"] = idx
             return row, graded
-        row = run_case(
+        row = _run_case_with_reasoning_cap(
+            run_case,
+            args.area,
+            args.reasoning_max_tokens,
             url=args.url,
             case=case,
             timeout_s=args.timeout,
@@ -1551,6 +1616,10 @@ def main() -> int:
                 if record:
                     merged = dict(record)
                     merged["_idx"] = idx
+                    if args.area in _CODING_AREAS:
+                        # Never mix a stored verdict from an older grader.
+                        merged["graded"] = cfg["grade"](case, merged)
+                        merged["pass"] = merged["graded"].get("pass", False)
                     rows.append(merged)
                     resumed_merged += 1
                 continue
@@ -1572,7 +1641,10 @@ def main() -> int:
                 continue
             if tracker is not None:
                 tokens = (row.get("prompt_tokens") or 0) + (row.get("completion_tokens") or 0)
-                tracker.note_case(wall_seconds=row.get("wall_seconds"), tokens=tokens)
+                first = row.get("first_attempt") or {}
+                tokens += (first.get("prompt_tokens") or 0) + (first.get("completion_tokens") or 0)
+                wall = (row.get("wall_seconds") or 0) + (first.get("wall_seconds") or 0)
+                tracker.note_case(wall_seconds=wall, tokens=tokens)
             if args.resume is not None:
                 checkpoint_record = {k: v for k, v in row.items() if k not in ("_idx", "graded")}
                 append_checkpoint_row(
@@ -1676,6 +1748,9 @@ def main() -> int:
             "thinking_control_injection": injection_summary,
             "rows": terse,
         }
+        if _grader_version(args.area):
+            payload["grader_version"] = _grader_version(args.area)
+            payload["reasoning_max_tokens"] = args.reasoning_max_tokens
         if args.area == "longctx" or effective_max_ctx is not None or skipped_n:
             payload["max_ctx"] = effective_max_ctx
             payload["max_ctx_source"] = max_ctx_source

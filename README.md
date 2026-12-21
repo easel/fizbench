@@ -145,6 +145,18 @@ and [`docs/metrics.md`](docs/metrics.md).
 | `agent_recorded` | 48 recorded Claude Code + Codex session prefixes replayed turn-by-turn | LLM judge on final turn + per-turn cache metrics | own — mined via `scripts/extract-agentic-fixture.py` |
 | `forge` | 7+ multi-turn tool-calling scenarios (`--forge-transport auto\|openai\|anthropic`) | stdlib OpenAI `/v1/chat/completions` or optional Anthropic SDK (`error == None`) | [antoinezambelli/forge](https://github.com/antoinezambelli/forge) 0.7.1 (MIT) + stdlib OpenAI |
 
+### Coding answers and reasoning hosts
+
+The coding grader (version 4) accepts fenced or chat-formatted answers,
+continuations that repeat the prompt's last lines, and lost indentation where
+only one reading is possible. Scores from earlier grader versions are not
+comparable; `fizbench regrade <run-dir>` re-scores stored replies offline.
+
+Some hosts ignore think-off and spend the 2048-token coding cap on reasoning.
+`--reasoning-max-tokens 8192` retries only those cut-off cases at the higher
+cap. The output records the cap, which rows were retried, and each retried
+row's first-attempt token use.
+
 ## Snapshot levels
 
 | Level | Intent | Areas (caps) |
