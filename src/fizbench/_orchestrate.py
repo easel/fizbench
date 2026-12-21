@@ -30,9 +30,11 @@ from fizbench.cli import (
     AREAS,
     _AuthEnvEmpty,
     _forge_available,
+    _grader_version,
     _resolve_auth_header,
     _resolved_thinking_style,
     _row_is_unreachable,
+    _run_case_with_reasoning_cap,
     _summarize_injection,
     _terse_rows,
     _write_area_json,
@@ -249,6 +251,7 @@ def _run_standard_area_to_dir(
     max_ctx: int | None = None,
     max_ctx_source: str | None = None,
     sampling_resolver: Callable[[bool], tuple[dict[str, Any], str]] | None = None,
+    reasoning_max_tokens: int | None = None,
 ) -> tuple[dict[str, Any] | None, bool]:
     """Drive a single stdlib area into ``<out_root>/<area>.json``.
 
@@ -301,7 +304,10 @@ def _run_standard_area_to_dir(
             rows.append(row)
             print(format_row(idx, row, graded), flush=True)
             continue
-        row = run_case(
+        row = _run_case_with_reasoning_cap(
+            run_case,
+            area,
+            reasoning_max_tokens,
             url=url,
             case=case,
             timeout_s=timeout,
@@ -408,6 +414,9 @@ def _run_standard_area_to_dir(
         "thinking_control_injection": injection_summary,
         "rows": terse,
     }
+    if _grader_version(area):
+        area_payload["grader_version"] = _grader_version(area)
+        area_payload["reasoning_max_tokens"] = reasoning_max_tokens
     if area == "longctx" or max_ctx is not None or skipped_n:
         area_payload["max_ctx"] = max_ctx
         area_payload["max_ctx_source"] = max_ctx_source
@@ -574,6 +583,7 @@ def _run_sweep(args) -> int:
             auth_header=auth_header,
             timeout=args.timeout,
             max_tokens=args.max_tokens,
+            reasoning_max_tokens=getattr(args, "reasoning_max_tokens", None),
             think=args.think,
             sampling=getattr(args, "sampling", {}),
             sampling_source=getattr(args, "sampling_source", "none"),

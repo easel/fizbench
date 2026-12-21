@@ -145,6 +145,25 @@ and [`docs/metrics.md`](docs/metrics.md).
 | `agent_recorded` | 48 recorded Claude Code + Codex session prefixes replayed turn-by-turn | LLM judge on final turn + per-turn cache metrics | own — mined via `scripts/extract-agentic-fixture.py` |
 | `forge` | 7+ multi-turn tool-calling scenarios (`--forge-transport auto\|openai\|anthropic`) | stdlib OpenAI `/v1/chat/completions` or optional Anthropic SDK (`error == None`) | [antoinezambelli/forge](https://github.com/antoinezambelli/forge) 0.7.1 (MIT) + stdlib OpenAI |
 
+### Coding answers and reasoning hosts
+
+The coding grader (version 9) accepts fenced or chat-formatted answers,
+continuations that repeat the prompt's last lines, and lost indentation where
+only one reading is possible. A reply must be the code itself or a single code block, with at most one
+lead-in line ending in a colon before it and nothing after it. Only exact
+special tokens (such as `<|im_end|>` or `</s>`) at the very end are removed;
+anything else,
+including a trailing explanation, fails.
+Scores from earlier grader versions are not
+comparable; `fizbench regrade <run-dir>` re-scores stored replies offline.
+
+Some hosts ignore think-off and spend the 2048-token coding cap on reasoning.
+`--reasoning-max-tokens 8192` retries only those cut-off cases at the higher
+cap, if the run budget allows. The output records the cap and which rows were
+retried; a retried row's tokens and wall time are the totals of both requests.
+A total is left empty when either attempt did not report it.
+`fizbench report` shows each score's grader version, decode cap and retry cap.
+
 ## Snapshot levels
 
 | Level | Intent | Areas (caps) |

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import io
+import keyword
 import math
 import os
 import re
@@ -21,7 +22,7 @@ import sys
 import tempfile
 import time
 import tokenize
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Thread
@@ -29,10 +30,8 @@ from typing import Any
 
 from fizbench.areas._code_exec_worker import receive, send
 
-GRADER_VERSION = 3
+GRADER_VERSION = 9
 DEFAULT_EXEC_TIMEOUT_S = 5.0
-
-_FENCE_RE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 
 #: Token types carrying no executable code (item 152 sol S2 / Finding #6).
 _NON_CODE_TOKEN_TYPES = frozenset(
@@ -68,20 +67,274 @@ def _fragment_has_code(fragment: str) -> bool:
     return False
 
 
-def _strip_markdown_fences(text: str) -> str:
-    """Extract inner code if the model wrapped its answer in markdown fences."""
-    stripped = (text or "").strip()
-    m = _FENCE_RE.search(stripped)
-    if m:
-        return m.group(1)
-    if stripped.startswith("```"):
-        lines = stripped.splitlines()
-        if len(lines) >= 2:
-            inner = lines[1:]
-            if inner and inner[-1].strip().startswith("```"):
-                inner = inner[:-1]
-            return "\n".join(inner)
-    return text or ""
+#: CommonMark fences: up to three spaces, then three or more backticks or
+#: tildes. A backtick fence's info string may not contain a backtick.
+_FENCE_OPEN_RE = re.compile(r"^( {0,3})(`{3,}(?=[^`]*$)|~{3,})(.*)$")
+#: Delimited special tokens, in their exact forms. A run of them at the very end
+#: of a reply is transport residue; everything else is part of the answer.
+_SPECIAL_TOKENS = (
+    "<|im_end|>",
+    "<|endoftext|>",
+    "<|eot_id|>",
+    "<|end|>",
+    "<end_of_turn>",
+    "<eos>",
+    "</s>",
+)
+
+
+def _is_code(line: str) -> bool:
+    """True when a line reads as Python on its own, even a block opener."""
+    stripped = line.strip()
+    if stripped.startswith(("```", "~~~")):
+        return False
+    for source in (stripped, stripped + "\n    pass"):
+        try:
+            if ast.parse(source).body:
+                return True
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            pass
+    return False
+
+
+def _strip_special_tokens(text: str) -> str:
+    """``text`` without the special tokens that end it."""
+    end = text.rstrip()
+    while end.endswith(_SPECIAL_TOKENS):
+        token = next(t for t in _SPECIAL_TOKENS if end.endswith(t))
+        end = end[: -len(token)].rstrip()
+        text = end
+    return text
+
+
+def _is_lead_in(text: str) -> bool:
+    """True for nothing, or one non-code line ending in a colon."""
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    return not lines or (len(lines) == 1 and lines[0].endswith(":") and not _is_code(lines[0]))
+
+
+def _split_fences(text: str) -> tuple[list[str], str, str]:
+    """``(blocks, text_before_the_first, unfenced_text_after_it)``.
+
+    A block counts if it is labelled Python, whatever it holds, or has any
+    content. An unclosed fence runs to the end of the reply.
+    """
+    lines = text.split("\n")
+    blocks: list[str] = []
+    before: list[str] = []
+    after: list[str] = []
+    i = 0
+    while i < len(lines):
+        opened = _FENCE_OPEN_RE.match(lines[i].rstrip("\r"))
+        if not opened:
+            (after if blocks else before).append(lines[i])
+            i += 1
+            continue
+        indent, fence, info = opened.groups()
+        # Only the same character, at least as long, closes the block.
+        closing = re.compile(rf" {{0,3}}{fence[0]}{{{len(fence)},}}[ \t]*\r?")
+        end = i + 1
+        while end < len(lines) and not closing.fullmatch(lines[end]):
+            end += 1
+        unindent = re.compile(rf"^ {{0,{len(indent)}}}")
+        block = "".join(unindent.sub("", ln) + "\n" for ln in lines[i + 1 : end])
+        language = info.split()[0].lower() if info.split() else ""
+        if language in ("python", "py", "python3") or block.strip():
+            blocks.append(block)
+        i = end + 1
+    return blocks, "\n".join(before), "\n".join(after)
+
+
+def _definitions(source: str, name: str) -> list[str]:
+    """Distinct top-level definitions of ``name``.
+
+    Names inside strings or nested scopes do not count. Source that does not
+    parse is judged by its unindented ``def`` / ``class`` lines.
+    """
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        pattern = rf"^(?:async\s+)?(?:def|class)\s+{re.escape(name)}\b.*"
+        return re.findall(pattern, source, re.MULTILINE)
+    kinds = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    found = [ast.dump(n) for n in tree.body if isinstance(n, kinds) and n.name == name]
+    return list(dict.fromkeys(found))
+
+
+def _defines(source: str, name: str) -> bool:
+    return bool(_definitions(source, name))
+
+
+def _answer_source(text: str, entry_point: str | None = None) -> str | None:
+    """The reply's one final answer, or ``None`` when that is ambiguous.
+
+    The answer is the raw text, or the only fenced block. A fenced reply may
+    add one lead-in line before the block and nothing after it: any other text
+    could be a competing answer, so it is not interpreted.
+    """
+    text = _strip_special_tokens(text)
+    blocks, before, after = _split_fences(text)
+    source = text
+    if blocks:
+        if len(blocks) > 1 or not _is_lead_in(before) or after.strip():
+            return None
+        source = blocks[0]
+    if entry_point and len(_definitions(source, entry_point)) > 1:
+        return None
+    return source
+
+
+def _compiles(source: str) -> bool:
+    """Full compile, so ``return`` outside a function is rejected too."""
+    try:
+        compile(source, "<candidate>", "exec", dont_inherit=True)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    return True
+
+
+def _indent_of(line: str) -> str:
+    return line[: len(line) - len(line.lstrip())]
+
+
+def _min_indent(lines: list[str]) -> int | None:
+    return min((len(_indent_of(ln)) for ln in lines if ln.strip()), default=None)
+
+
+def _indented(lines: list[str], indent: str) -> str:
+    return "\n".join(indent + ln if ln.strip() else ln for ln in lines)
+
+
+def _body_start(prompt_lines: list[str]) -> int | None:
+    """Index of the first body line after the function docstring."""
+    closing = [i for i, ln in enumerate(prompt_lines) if ln.rstrip().endswith('"""')]
+    if not closing or closing[-1] + 1 >= len(prompt_lines):
+        return None
+    return closing[-1] + 1
+
+
+def _restated_variants(prompt_lines: list[str], lines: list[str], start: int) -> Iterator[str]:
+    """Programs for an answer that begins by repeating the prompt's last lines.
+
+    The answer must repeat every prompt line from some body line through the
+    unfinished last one; those prompt lines are then replaced by the answer.
+    """
+    stub = prompt_lines[-1].strip()
+    if not stub:
+        return
+    for k in range(len(prompt_lines) - 1, start - 1, -1):
+        n = len(prompt_lines) - k
+        if n > len(lines) or not prompt_lines[k].strip():
+            continue
+        if any(lines[i].strip() != prompt_lines[k + i].strip() for i in range(n - 1)):
+            continue
+        last = lines[n - 1].strip()
+        if not last.startswith(stub):
+            continue
+        rest = last[len(stub) :]
+        if (
+            rest
+            and (stub[-1].isalnum() or stub[-1] == "_")
+            and (rest[0].isalnum() or rest[0] == "_")
+        ):
+            continue
+        indent = _indent_of(prompt_lines[k])
+        head = "\n".join(prompt_lines[:k]) + "\n"
+        yield head + "\n".join([indent + lines[0].lstrip(), *lines[1:]])
+        # The whole answer lost its indentation: shift it as one block.
+        if not _indent_of(lines[0]) and _min_indent(lines[1:]) == 0:
+            yield head + _indented(lines, indent)
+
+
+def _continuation_variants(prompt: str, candidate: str) -> Iterator[str]:
+    """Ways to join a code-completion answer to its prompt, most specific first.
+
+    Every variant is determined by the two texts alone; unit-test results never
+    influence which one is chosen.
+    """
+    prompt_lines = prompt.split("\n")
+    start = _body_start(prompt_lines)
+    lines = candidate.rstrip().split("\n")
+    while lines and not lines[0].strip():
+        lines.pop(0)
+
+    if start is not None:
+        yield from _restated_variants(prompt_lines, lines, start)
+
+    words = re.findall(r"\w+$", prompt)
+    glued = bool(words) and keyword.iskeyword(words[0]) and re.match(r"\w", candidate)
+    for sep in (" ", "\n") if glued else ("", " ", "\n"):
+        yield prompt + sep + candidate
+    if prompt.endswith(":") and candidate.startswith(":"):
+        yield prompt + candidate[1:]
+
+    # The answer is a whole function body that does not repeat the prompt.
+    if start is None:
+        return
+    body_indent = _indent_of(prompt_lines[start])
+    head = "\n".join(prompt_lines[:start]) + "\n"
+    width = len(body_indent)
+    first = _indent_of(lines[0])
+    if len(first) == width and _min_indent(lines) == width:
+        yield head + "\n".join(lines)
+    elif len(first) < width and _min_indent(lines[1:]) == width:
+        yield head + "\n".join([body_indent + lines[0].lstrip(), *lines[1:]])
+    elif not first and _min_indent(lines) == 0:
+        yield head + _indented(lines, body_indent)
+
+
+def _with_prompt_imports(prompt: str, module: str) -> str:
+    """``module``, plus any prompt import it uses but does not bind itself."""
+    nodes = list(ast.walk(ast.parse(module)))
+    used = {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    bound = {
+        alias.asname or alias.name.split(".")[0]
+        for n in nodes
+        if isinstance(n, (ast.Import, ast.ImportFrom))
+        for alias in n.names
+    }
+    missing = []
+    for line in prompt.split("\n"):
+        if not re.match(r"(?:from\s+[\w.]+\s+)?import\s+[\w*]", line):
+            continue
+        try:
+            statement = ast.parse(line).body[0]
+        except SyntaxError:
+            continue
+        names = {a.asname or a.name.split(".")[0] for a in statement.names}
+        if (names - bound) & used:
+            missing.append(line + "\n")
+    if not missing:
+        return module
+    lines = module.splitlines(keepends=True)
+    # ``from __future__`` imports must stay first.
+    at = max(
+        (
+            n.end_lineno or 0
+            for n in nodes
+            if isinstance(n, ast.ImportFrom) and n.module == "__future__"
+        ),
+        default=0,
+    )
+    combined = "".join(lines[:at] + missing + lines[at:])
+    return combined if _compiles(combined) else module
+
+
+def _standalone_program(prompt: str, code: str, entry_point: str) -> str | None:
+    """A full definition of ``entry_point`` in the answer, or ``None``."""
+    sources = [code]
+    # An unfenced reply may open with one lead-in line.
+    lines = code.splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if re.match(r"(?:from\s|import\s|def\s|class\s|@)", line):
+            if i and _is_lead_in("".join(lines[:i])):
+                sources.append("".join(lines[i:]))
+            break
+    for source in sources:
+        if _compiles(source) and _defines(source, entry_point):
+            # A restated function often omits the prompt's imports.
+            return _with_prompt_imports(prompt, source)
+    return None
 
 
 def _assemble_program(
@@ -91,70 +344,37 @@ def _assemble_program(
     kind: str = "code-completion",
     entry_point: str | None = None,
 ) -> tuple[str | None, bool]:
-    """Build a syntactically valid Python program from ``prompt`` + ``completion``.
+    """Build a compilable Python program from ``prompt`` + ``completion``.
 
     Handles:
-      * Markdown-fenced code emissions.
+      * Fenced or chat-formatted answers with one well-defined final answer.
       * Full-function/module responses when the model repeats ``def <entry_point>``.
-      * Mid-function continuations with progressive trailing-garbage trimming
-        (up to 32 trailing lines) when chat templates leak post-body artifacts.
+      * Continuations that repeat the prompt's last lines or lose indentation
+        where only one reading is possible.
+      * Removing exact special tokens from the very end of the reply.
 
     Returns ``(program_source, nonempty)`` where ``program_source`` is ``None``
-    when no prefix parses via ``ast.parse``.
+    when the reply is ambiguous or nothing compiles.
     """
-    raw = completion or ""
-    cleaned = _strip_markdown_fences(raw)
-    if not cleaned.strip():
+    code = _answer_source(completion or "", entry_point)
+    if code is None:
+        return None, True
+    if not code.strip():
         return None, False
 
-    def _try_parse(src: str) -> bool:
-        try:
-            ast.parse(src)
-            return True
-        except (SyntaxError, ValueError):
-            return False
-
-    # Check if the completion is already a standalone module/function defining entry_point.
-    if entry_point and (
-        re.search(rf"^\s*(?:def|class)\s+{re.escape(entry_point)}\b", cleaned, re.MULTILINE)
-        or kind == "code-exec"
-    ):
-        lines = cleaned.splitlines(keepends=True)
-        for trim in range(min(32, len(lines)) + 1):
-            cand = "".join(lines[: len(lines) - trim]) if trim else cleaned
-            if cand.strip() and _try_parse(cand) and _fragment_has_code(cand):
-                # If prompt has header imports/helpers and candidate lacks them,
-                # check if prompt + candidate is cleaner or standalone works.
-                if re.search(
-                    rf"^\s*(?:def|class)\s+{re.escape(entry_point)}\b",
-                    cand,
-                    re.MULTILINE,
-                ):
-                    return cand, True
-                break
-
-    # Standard mid-function continuation: join prompt + separator + completion.
-    comp_lines = cleaned.splitlines(keepends=True)
-    budget = min(32, len(comp_lines))
-    for trim in range(budget + 1):
-        candidate = "".join(comp_lines[: len(comp_lines) - trim]) if trim else cleaned
-        # Skip empty prefixes (same guard as the standalone branch above): a
-        # completion whose every non-empty prefix fails to parse carries no
-        # usable code, so it must fall through to ``syntax_error`` rather than
-        # silently grading the bare prompt stub as ``wrong_answer`` with
-        # ``format_pass=True`` (item 152 P4A-1 extraction fix).
-        if not candidate.strip():
-            continue
-        # Reject comment-only/whitespace fragments (item 152 sol S2 / Finding
-        # #6): they parse fine but carry zero code, so assembling them would
-        # misclassify a codeless completion as ``wrong_answer`` with
-        # ``format_pass=True`` instead of ``syntax_error``.
-        if not _fragment_has_code(candidate):
-            continue
-        for sep in ("", " ", "\n"):
-            joined = prompt + sep + candidate
-            if _try_parse(joined):
-                return joined, True
+    if entry_point and (kind == "code-exec" or _defines(code, entry_point)):
+        program = _standalone_program(prompt, code, entry_point)
+        if program is not None:
+            return program, True
+    if not _fragment_has_code(code):
+        return None, True
+    if kind == "code-exec":
+        variants: Iterable[str] = (prompt + sep + code for sep in ("", " ", "\n"))
+    else:
+        variants = _continuation_variants(prompt, code)
+    for program in variants:
+        if _compiles(program):
+            return program, True
 
     return None, True
 
@@ -340,7 +560,7 @@ def grade_code_exec(
             "status": "syntax_error",
             "given": "syntax_error",
             "correct": "unit-tests-pass",
-            "error": "failed ast.parse",
+            "error": "ambiguous answer or failed to compile",
             "exec_wall_ms": 0.0,
         }
 

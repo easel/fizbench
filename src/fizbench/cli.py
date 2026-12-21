@@ -14,6 +14,7 @@ import os
 import statistics
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -67,6 +68,86 @@ class _AuthEnvEmpty(Exception):
     Carries the formatted, user-facing message so each call site can route it
     through its own error path (``ap.error`` vs ``print + return 2``).
     """
+
+
+_CODING_AREAS = ("code", "code-exec")
+
+
+def _grader_version(area: str) -> str | None:
+    """Grader tag recorded with coding results, matching ``regrade``'s form."""
+    if area in _CODING_AREAS:
+        return f"{area}={humaneval.GRADER_VERSION}"
+    return None
+
+
+_ATTEMPT_USAGE_KEYS = (
+    "wall_seconds",
+    "prompt_tokens",
+    "completion_tokens",
+    "cached_read_tokens",
+    "reasoning_tokens",
+)
+
+
+def _run_case_with_reasoning_cap(
+    runner: Callable[..., dict[str, Any]],
+    area: str,
+    reasoning_max_tokens: int | None,
+    *,
+    tracker: BudgetTracker | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """``run_case``, retried once at a higher cap on hosts that ignore think-off.
+
+    The retry applies only to a coding case in think-off mode that was cut off
+    by the token cap after reasoning (or before emitting any answer), and only
+    while ``tracker``'s budget allows another request. A retried row's usage and
+    wall time are the totals of both requests, so every export bills both;
+    ``first_attempt`` and ``retry_attempt`` keep them apart.
+    """
+    row = runner(**kwargs)
+    if (
+        reasoning_max_tokens is None
+        or area not in _CODING_AREAS
+        or kwargs["think"]
+        or reasoning_max_tokens <= kwargs["max_tokens"]
+    ):
+        return row
+    row["max_tokens"] = kwargs["max_tokens"]
+    row["max_tokens_escalated"] = False
+    reasoned = bool(row.get("reasoning_tokens") or row.get("reasoning_content"))
+    if row.get("finish_reason") not in ("length", "max_tokens") or not (
+        reasoned or not (row.get("content") or "").strip()
+    ):
+        return row
+    used = (row.get("prompt_tokens") or 0) + (row.get("completion_tokens") or 0)
+    if tracker is not None and not tracker.allow_retry(tokens=used):
+        row["retry_skipped"] = "budget"
+        return row
+    retry = runner(**{**kwargs, "max_tokens": reasoning_max_tokens})
+    retry["max_tokens"] = reasoning_max_tokens
+    retry["max_tokens_escalated"] = True
+    retry["first_attempt"] = {
+        key: row.get(key) for key in ("max_tokens", "finish_reason", *_ATTEMPT_USAGE_KEYS)
+    }
+    retry["retry_attempt"] = {key: retry.get(key) for key in _ATTEMPT_USAGE_KEYS}
+    # A total is known only when both attempts reported it; the per-attempt
+    # figures above keep whatever was reported.
+    incomplete = []
+    for key in _ATTEMPT_USAGE_KEYS:
+        values = (row.get(key), retry.get(key))
+        retry[key] = None if None in values else sum(values)
+        if None in values:
+            incomplete.append(key)
+    if incomplete:
+        retry["usage_incomplete"] = incomplete
+    return retry
+
+
+def _known_tokens(row: dict[str, Any]) -> int:
+    """Tokens the row is known to have used, for the budget (a lower bound)."""
+    attempts = [row[k] for k in ("first_attempt", "retry_attempt") if k in row] or [row]
+    return sum((a.get("prompt_tokens") or 0) + (a.get("completion_tokens") or 0) for a in attempts)
 
 
 def _resolve_auth_header(args, *, on_empty: str = "error") -> str:
@@ -359,7 +440,7 @@ def _phase2_export(
                     "reasoning_tokens": r.get("reasoning_tokens"),
                 },
                 "metadata": {
-                    "grader_version": __version__,
+                    "grader_version": _grader_version(area) or __version__,
                     "thinking_style": row_style,
                     "think": r.get("think") if isinstance(r.get("think"), bool) else think,
                     "quant": None,
@@ -800,6 +881,14 @@ def main() -> int:
         type=int,
         default=None,
         help="Per-request decode cap (overrides area default).",
+    )
+    ap.add_argument(
+        "--reasoning-max-tokens",
+        type=int,
+        default=None,
+        help="Coding areas with think off only: retry a case once at this cap "
+        "(e.g. 8192) when a host ignores think-off and the reply is cut off. "
+        "Recorded in the run output.",
     )
     ap.add_argument("--think", dest="think", action="store_true", default=None)
     ap.add_argument("--no-think", dest="think", action="store_false")
@@ -1441,6 +1530,19 @@ def main() -> int:
     )
     thinking_style = getattr(args, "thinking_style", "auto")
 
+    # Read by ``_do`` before a retry; stays None on the parallel path.
+    tracker: BudgetTracker | None = None
+    if (
+        args.max_wall_seconds is not None
+        or args.max_cases is not None
+        or args.max_total_tokens is not None
+    ) and args.parallel <= 1:
+        tracker = BudgetTracker(
+            max_wall_seconds=args.max_wall_seconds,
+            max_cases=args.max_cases,
+            max_total_tokens=args.max_total_tokens,
+        )
+
     def _do(idx_case):
         idx, case = idx_case
         if (
@@ -1457,7 +1559,11 @@ def main() -> int:
             graded = row["graded"]
             row["_idx"] = idx
             return row, graded
-        row = run_case(
+        row = _run_case_with_reasoning_cap(
+            run_case,
+            args.area,
+            args.reasoning_max_tokens,
+            tracker=tracker,
             url=args.url,
             case=case,
             timeout_s=args.timeout,
@@ -1493,17 +1599,6 @@ def main() -> int:
     # Phase 2B budget guard + resumable checkpoints (sequential path only).
     # The parallel path warns and ignores both (concurrent futures are
     # already in flight when a cap trips; Phase 3 follow-up).
-    tracker: BudgetTracker | None = None
-    if (
-        args.max_wall_seconds is not None
-        or args.max_cases is not None
-        or args.max_total_tokens is not None
-    ):
-        tracker = BudgetTracker(
-            max_wall_seconds=args.max_wall_seconds,
-            max_cases=args.max_cases,
-            max_total_tokens=args.max_total_tokens,
-        )
     completed_keys = load_completed_keys(args.resume) if args.resume is not None else set()
     resumed_skipped = 0
     if args.parallel > 1:
@@ -1551,6 +1646,10 @@ def main() -> int:
                 if record:
                     merged = dict(record)
                     merged["_idx"] = idx
+                    if args.area in _CODING_AREAS:
+                        # Never mix a stored verdict from an older grader.
+                        merged["graded"] = cfg["grade"](case, merged)
+                        merged["pass"] = merged["graded"].get("pass", False)
                     rows.append(merged)
                     resumed_merged += 1
                 continue
@@ -1571,8 +1670,7 @@ def main() -> int:
                 # (a later resume with a larger context should still run them).
                 continue
             if tracker is not None:
-                tokens = (row.get("prompt_tokens") or 0) + (row.get("completion_tokens") or 0)
-                tracker.note_case(wall_seconds=row.get("wall_seconds"), tokens=tokens)
+                tracker.note_case(wall_seconds=row.get("wall_seconds"), tokens=_known_tokens(row))
             if args.resume is not None:
                 checkpoint_record = {k: v for k, v in row.items() if k not in ("_idx", "graded")}
                 append_checkpoint_row(
@@ -1676,6 +1774,9 @@ def main() -> int:
             "thinking_control_injection": injection_summary,
             "rows": terse,
         }
+        if _grader_version(args.area):
+            payload["grader_version"] = _grader_version(args.area)
+            payload["reasoning_max_tokens"] = args.reasoning_max_tokens
         if args.area == "longctx" or effective_max_ctx is not None or skipped_n:
             payload["max_ctx"] = effective_max_ctx
             payload["max_ctx_source"] = max_ctx_source

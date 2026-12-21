@@ -175,6 +175,16 @@ class BudgetTracker:
             return False
         return True
 
+    def allow_retry(self, *, tokens: int) -> bool:
+        """True when the current case may spend another request.
+
+        ``tokens`` is what the case has used and not yet recorded. The case
+        itself is already admitted, so the case cap does not apply.
+        """
+        if self.max_wall_seconds is not None and self.elapsed_seconds >= self.max_wall_seconds:
+            return False
+        return self.max_total_tokens is None or self.total_tokens + tokens < self.max_total_tokens
+
     def note_case(self, *, wall_seconds: float | None = None, tokens: int | None = None) -> None:
         """Record one finished case (partial-results bookkeeping)."""
         self.cases_run += 1

@@ -169,7 +169,7 @@ Invocation: `lucebench snapshot …`
 | `--name` | string | no | explicit dir name; else auto-derived |
 | `--label` | string | no | default `profile` for auto name |
 | `--host-info` | path | no | JSON override for host probe |
-| `--model`, `--timeout`, `--max-tokens`, think/sampling, `--auth-env`, `--no-fail-fast`, `--prompt-thinking-control` | as primary | no | forwarded to area runs |
+| `--model`, `--timeout`, `--max-tokens`, `--reasoning-max-tokens`, think/sampling, `--auth-env`, `--no-fail-fast`, `--prompt-thinking-control` | as primary | no | forwarded to area runs |
 | `--baselines` | flag | no | MUST refuse unless `--level level3` | guard for baselines promote |
 
 #### Level → area mapping (normative)
