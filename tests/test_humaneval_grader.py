@@ -225,10 +225,13 @@ import os
 from pathlib import Path
 
 def probe():
-    empty = not list(Path.cwd().iterdir())
-    if empty and EXIT_EARLY:
+    # The sandbox cwd holds only the trusted worker copy; no grader data,
+    # fixtures, or answer keys may appear beside it.
+    entries = sorted(path.name for path in Path.cwd().iterdir())
+    clean = entries == ["_code_exec_worker.py"]
+    if clean and EXIT_EARLY:
         os._exit(0)
-    return empty
+    return clean
 """.replace("EXIT_EARLY", repr(exit_early))
     result = grade_code_exec(
         "", completion, test_code="def check(fn): assert fn() is True", entry_point="probe"
