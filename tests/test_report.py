@@ -223,6 +223,37 @@ def test_compare_table_warns_on_power_limit_diff(tmp_path: Path) -> None:
     assert "175W" in md and "150W" in md
 
 
+def _abort_row(case_id: str, *, passed: bool) -> Any:
+    from fizbench.schema import CanonicalRow, ClientThinking
+
+    return CanonicalRow(
+        case_id=case_id,
+        graded={"pass": passed},
+        client_thinking=ClientThinking(mode="client_abort", continuation="ok", engaged=True),
+    )
+
+
+def test_summary_md_surfaces_budgeted_bucket_for_client_abort_canon() -> None:
+    from fizbench.schema import CanonicalResult
+
+    canon_rows = [_abort_row(f"c{i}", passed=i % 2 == 0) for i in range(4)]
+    stats = report._row_stats(CanonicalResult(rows=canon_rows))
+    assert stats["n"] == 0
+    md = report.fmt_summary_md("all-abort", {"smoke": stats})
+    assert "Budgeted" in md
+    assert "| smoke | 4 | 4 | 0 | 100.0% | 2 | 50.0% |" in md
+
+
+def test_compare_md_surfaces_budgeted_bucket_for_client_abort_canon(tmp_path: Path) -> None:
+    from fizbench.schema import CanonicalResult
+
+    canon_rows = [_abort_row(f"c{i}", passed=i % 2 == 0) for i in range(4)]
+    stats = report._row_stats(CanonicalResult(rows=canon_rows))
+    md = report.fmt_compare_md([("snap-a", {"smoke": stats}, None)])
+    assert "Budgeted" in md
+    assert "| snap-a | — | 4 | 4 | 0 | 100.0% | 2 | 50.0% |" in md
+
+
 def test_host_short_handles_no_host() -> None:
     assert report._host_short(None) == "—"
 

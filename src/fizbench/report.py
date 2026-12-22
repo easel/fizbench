@@ -124,6 +124,13 @@ def _row_stats(canon: CanonicalResult) -> dict[str, Any]:
     }
 
 
+def _budgeted_cells(b: dict[str, Any]) -> str:
+    return (
+        f"{b['total']} | {b['graded']} | {b['excluded']} | "
+        f"{b['coverage'] * 100:.1f}% | {b['pass']} | {b['rate'] * 100:.1f}%"
+    )
+
+
 def _grader_cell(area: str, stats: dict[str, Any]) -> str:
     version = stats.get("grader_version")
     if version:
@@ -439,6 +446,23 @@ def fmt_summary_md(
             f"{_grader_cell(area, s)} | {_cap_cell(s)} | {_retry_cell(s)} |"
         )
     warns = _grader_warnings([(name, snapshot, host)])
+    budgeted_areas = [
+        (area, s["budgeted"])
+        for area, s in sorted(snapshot.items())
+        if (s.get("budgeted") or {}).get("total")
+    ]
+    if budgeted_areas:
+        lines += [
+            "",
+            "## Budgeted (client_abort)",
+            "",
+            "Tier-2 client-abort mode — separate from the single-pass pool above.",
+            "",
+            "| area | total | graded | excluded | coverage | pass | rate |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        for area, b in budgeted_areas:
+            lines.append(f"| {area} | {_budgeted_cells(b)} |")
     if warns:
         lines += ["", *warns]
     return "\n".join(lines)
@@ -494,6 +518,27 @@ def fmt_compare_md(
                 f"{_usage_cell(s, 'reasoning_tokens')} | "
                 f"{_grader_cell(area, s)} | {_cap_cell(s)} | {_retry_cell(s)} |"
             )
+        budgeted_rows = [
+            (
+                _row_identity(name, host),
+                _host_short(host),
+                (snap.get(area) or {}).get("budgeted") or {},
+            )
+            for name, snap, host in snapshots
+            if ((snap.get(area) or {}).get("budgeted") or {}).get("total")
+        ]
+        if budgeted_rows:
+            lines += [
+                "",
+                "### Budgeted (client_abort)",
+                "",
+                "Tier-2 client-abort mode — separate from the single-pass pool above.",
+                "",
+                "| snapshot | host | total | graded | excluded | coverage | pass | rate |",
+                "|---|---|---|---|---|---|---|---|",
+            ]
+            for row_id, host_label, b in budgeted_rows:
+                lines.append(f"| {row_id} | {host_label} | {_budgeted_cells(b)} |")
     return "\n".join(lines)
 
 
