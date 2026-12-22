@@ -243,8 +243,6 @@ def _load_cached(path: Path) -> dict[str, Any] | None:
         payload = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError):
         return None
-    # Invocation failures are not durable verdicts: treat them as a miss so
-    # the judge retries instead of replaying a transient outage forever.
     if isinstance(payload, dict) and payload.get("error"):
         return None
     return payload
@@ -415,7 +413,6 @@ def judge_response(
                 model=model,
                 error=f"{type(e).__name__}: {e}",
             )
-        # Never cache invocation errors — only parsed judge verdicts.
         if result.error is None:
             _write_cache(path, result.to_dict())
         return result
@@ -471,7 +468,6 @@ def judge_response(
             error=f"{type(e).__name__}: {e}",
         )
 
-    # Never cache invocation errors — only parsed judge verdicts.
     if result.error is None:
         _write_cache(path, result.to_dict())
     return result

@@ -26,7 +26,7 @@ def test_judge_invocation_error_is_not_cached(tmp_path):
     class _FakeMessagesAPI:
         def create(self, **kwargs):
             if state["fail"]:
-                raise RuntimeError("529 Overloaded")  # transient outage
+                raise RuntimeError("529 Overloaded")
             return _FakeResp('{"verdict": "suitable_match", "rationale": "ok"}')
 
     class _FakeClient:
@@ -45,8 +45,6 @@ def test_judge_invocation_error_is_not_cached(tmp_path):
         _client_factory=_FakeClient,
     )
 
-    # First call: the judge raises. The verdict surfaces as off_track with
-    # an error string, but nothing may be persisted for it.
     v1 = llm_judge.judge_response(**kwargs)
     assert v1.passed is False
     assert v1.verdict == "off_track"
@@ -55,8 +53,6 @@ def test_judge_invocation_error_is_not_cached(tmp_path):
         "errored judge verdicts must not be written to the cache"
     )
 
-    # Plant a stale errored entry at the production cache path to prove
-    # existing poisoned caches are treated as misses too.
     user_msg = llm_judge._build_judge_user_message(
         messages=messages,
         reference_response=reference,
@@ -71,8 +67,6 @@ def test_judge_invocation_error_is_not_cached(tmp_path):
         ' "cached": false, "model": "claude", "error": "RuntimeError: 529"}'
     )
 
-    # Judge recovered: the healthy response must actually run — neither the
-    # suppressed write above nor the planted errored entry may short-circuit it.
     state["fail"] = False
     v2 = llm_judge.judge_response(**kwargs)
     assert v2.cached is False
