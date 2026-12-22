@@ -1,28 +1,4 @@
-"""Phase 3: multi-axis empirical Quality / Power calibration and ``fizeau``
-manifest v5 catalog patch export (FEAT-008 Phase 3, CONTRACT-003 §3).
-
-Aggregates scored results across areas (``code-exec``/``code``, ``longctx``,
-``forge``, ``agent_loop``/adapter rows, ``reasoning``, ``math``, …) per
-``(model, quant_or_backend, think_mode, thinking_style)`` group into a
-transparent difficulty-weighted composite Quality score (``0.0–100.0``) with a
-per-area ``benchmarks`` map, then maps it deterministically to an integer Power
-(``1–10``) through a tiered non-linear ladder constrained by axis-coverage and
-weak-core-axis ceilings (Phase 4A polish P4A-2), with **no** static
-``local_free <= 6`` cap — empirical evidence may lift a local model past the
-legacy ceiling via ``agent_loop`` repo-execution verification (documented via
-``override_reason``). Rows whose status is ``skipped_ctx_limit`` are excluded
-from every denominator. Rows pooled within one ``(group, area)`` bucket must
-share one ``grader_version`` (ADR-003 / CONTRACT-003); partial axis coverage is
-recorded explicitly rather than silently inflating Quality.
-
-Accepts either a CONTRACT-003 §2 envelope JSON (``{"schema_version": ...,
-"records": [...]}``) or raw JSONL result rows. Emits ``fizeau``
-``internal/modelcatalog/catalog/models.yaml`` manifest v5 patch documents in
-strict-validated JSON or deterministic stdlib YAML form, and (item 152,
-``easel/fizeau`` v0.18.0) opt-in ``[]modelcatalog.CalibrationRecord`` exports
-via :func:`build_calibration_records` / :func:`validate_calibration_records`
-and the ``--records-out`` CLI flags. Stdlib-only.
-"""
+"""Multi-axis empirical Quality / Power calibration and fizeau manifest v5 catalog patch export."""
 
 from __future__ import annotations
 
@@ -68,14 +44,8 @@ __all__ = [
 
 METHOD = "fizbench-calibrate/v1"
 
-#: Exact ``method`` literal required by ``easel/fizeau`` v0.18.0
-#: ``internal/modelcatalog.ApplyCalibration`` validation.
 CALIBRATION_RECORD_METHOD = "empirical_calibration"
 
-#: Strict field allowlist for one ``easel/fizeau`` v0.18.0
-#: ``internal/modelcatalog/calibration.go`` ``CalibrationRecord``; mirrors the
-#: Go struct tags exactly (``quant_label``/``speed_tokens_per_sec`` are
-#: ``omitempty``).
 _CALIBRATION_RECORD_FIELDS = frozenset(
     {
         "model_id",
@@ -90,29 +60,14 @@ _CALIBRATION_RECORD_FIELDS = frozenset(
 )
 _CALIBRATION_RECORD_REQUIRED = _CALIBRATION_RECORD_FIELDS - {"quant_label", "speed_tokens_per_sec"}
 
-#: Quant tokens meaning "no measured quantization": ``group_key`` synthesizes
-#: ``"default"`` when neither ``quant`` nor ``backend`` is present, so these
-#: omit ``quant_label`` rather than fabricating one (Go ``omitempty``).
 _QUANT_LABEL_OMIT = frozenset({"", "unknown", "default"})
 
-#: Strict Go ``time.Parse(time.RFC3339, ...)`` grammar: exactly ``T`` as the
-#: date/time separator, mandatory ``HH:MM:SS``, optional 1–9 fractional digits,
-#: and an explicit ``Z`` or ``±HH:MM`` zone (Go rejects naive timestamps).
-#: Nothing is stripped or padded: leading/trailing whitespace, space
-#: separators, lowercase ``t``/``z``, missing seconds, and >9 fractional digits
-#: are all rejected, matching ``easel/fizeau``'s ``time.Time`` contract.
-#: ASCII-only ``[0-9]`` digit classes with ``re.ASCII`` reject non-ASCII
-#: Unicode decimal digits (e.g. ``٢٠٢٦``), and ``\A...\Z`` anchors combined
-#: with ``fullmatch`` reject trailing newlines that ``$`` would otherwise
-#: allow, matching Go ``time.Parse(time.RFC3339, ...)`` exactly.
 _RFC3339_STRICT_RE = re.compile(
     r"\A([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})"
     r"(?:\.([0-9]{1,9}))?(Z|([+-])([0-9]{2}):([0-9]{2}))\Z",
     re.ASCII,
 )
 
-#: Substrings rejected anywhere inside exported record keys/values so no secret
-#: material or prompt/output content can ride along into ``fizeau`` catalogs.
 _SENSITIVE_SUBSTRINGS = (
     "api_key",
     "apikey",
@@ -122,10 +77,6 @@ _SENSITIVE_SUBSTRINGS = (
     "private_key",
 )
 
-#: Transparent difficulty-weighted composite weights per canonical area
-#: (Phase 4A polish P4A-2; unknown/extra areas fall back to 1.0). ``agent_loop``
-#: repo-execution evidence is the strongest signal, code/tool execution next,
-#: then reasoning; pure recall/needle axes count least.
 AREA_WEIGHTS: dict[str, float] = {
     "agent_loop": 3.0,
     "coding": 1.5,
@@ -135,7 +86,6 @@ AREA_WEIGHTS: dict[str, float] = {
     "math": 0.75,
 }
 
-#: The core benchmark axes whose coverage defines a *complete* calibration run.
 CORE_AXES: tuple[str, ...] = tuple(sorted(AREA_WEIGHTS))
 
 _AREA_ALIASES = {
@@ -164,15 +114,10 @@ OVERRIDE_REASON_LOCAL_FREE = (
 
 PARTIAL_COVERAGE_NOTE = "partial axis coverage {present}/{total} core benchmark axes"
 
-#: Weak core-axis guard (P4A-2): any present axis among these scoring below the
-#: threshold caps final Power at 6, so high needle/recall scores cannot mask
-#: broken code execution or tool use.
 WEAK_CORE_AXIS_THRESHOLD = 60.0
 WEAK_CORE_AXES: tuple[str, ...] = ("agent_loop", "coding", "tool_use")
 WEAK_CORE_POWER_CAP = 6
 
-# Concise cap-reason templates surfaced (when active) via
-# ``power_provenance.override_reason``; joined with "; ".
 CAP_REASON_SINGLE_AXIS = "single-axis coverage caps power at {cap}"
 CAP_REASON_TWO_AXIS_NO_AGENT = "two-axis coverage without agent_loop caps power at {cap}"
 CAP_REASON_ENDPOINT_ONLY = (
@@ -184,9 +129,6 @@ CAP_REASON_AGENT_LOOP_MISSING_CORE = (
 )
 CAP_REASON_WEAK_CORE = "weak core axis guard ({detail}) caps power at {cap}"
 
-#: Keys rejected anywhere inside a calibration patch beyond ``_CONTENT_KEYS``.
-#: ``"reasoning"`` stays legal strictly as a benchmark-axis key under
-#: ``power_provenance.benchmarks`` (see envelope.py's Slice R1A note).
 _CALIBRATE_LEAK_KEYS = frozenset({"reasoning_content", "thinking"})
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -212,7 +154,6 @@ _PROVENANCE_FIELDS = {
 
 
 def normalize_area(area: Any) -> str | None:
-    """Map a raw area name to its canonical bucket; ``None`` when unknown."""
     if not isinstance(area, str):
         return None
     return _AREA_ALIASES.get(area.strip().lower())
@@ -226,7 +167,6 @@ def _is_skipped_row(record: Mapping[str, Any]) -> bool:
 
 
 def _row_passed_total(record: Mapping[str, Any]) -> tuple[int, int] | None:
-    """Per-row pass contribution; ``None`` for skipped/unusable rows."""
     if _is_skipped_row(record):
         return None
     score = record.get("score")
@@ -248,13 +188,6 @@ def _meta(record: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 def group_key(record: Mapping[str, Any]) -> tuple[str, str, str, str] | None:
-    """``(model, quant_or_backend, think_mode, thinking_style)`` for one row.
-
-    ``think_mode`` is ``"on"``/``"off"`` for an explicit boolean ``think`` and
-    ``"unknown"`` when absent. Both components participate in pooling, so
-    ``think=True`` and ``think=False`` never merge into one group even when
-    both rows share ``thinking_style="auto"`` (ADR-003 / CONTRACT-003).
-    """
     model = record.get("model")
     if not isinstance(model, str) or not model.strip():
         return None
@@ -303,12 +236,6 @@ def load_rows(path: str) -> list[dict[str, Any]]:
 def aggregate_results(
     rows: Sequence[Mapping[str, Any]],
 ) -> dict[tuple[str, str, str, str], dict[str, list[int]]]:
-    """Sum ``(passed, total)`` per group × canonical area, excluding skipped rows.
-
-    Raises ``ValueError`` when scored rows within one group × area carry two
-    distinct non-null ``grader_version`` values: incompatible graders must never
-    be pooled (ADR-003 / CONTRACT-003).
-    """
     groups: dict[tuple[str, str, str, str], dict[str, list[int]]] = {}
     grader_versions: dict[tuple[str, str, str, str], dict[str, set[Any]]] = {}
     for record in rows:
@@ -323,11 +250,6 @@ def aggregate_results(
         grader_version = record.get("grader_version")
         if grader_version is None:
             grader_version = meta.get("grader_version")
-        # Grader-version clashes are enforced within each ``(group, area)`` only:
-        # distinct areas naturally ship distinct grader versions (e.g. a
-        # ``code-exec`` v3 grader alongside a ``longctx`` v1 grader), so two
-        # different versions clash solely when they appear inside the same model
-        # variant × area bucket.
         versions = grader_versions.setdefault(key, {}).setdefault(area, set())
         if grader_version is not None:
             if versions and grader_version not in versions:
@@ -350,13 +272,11 @@ def _as_fraction(value: float | Fraction) -> Fraction:
 
 
 def _percent_benchmarks_unrounded(areas: Mapping[str, Sequence[int]]) -> dict[str, float]:
-    """Per-area percent benchmarks **before** 1-decimal display rounding."""
     exact = _percent_benchmarks_exact(areas)
     return {area: float(pct) for area, pct in exact.items()}
 
 
 def _percent_benchmarks_exact(areas: Mapping[str, Sequence[int]]) -> dict[str, Fraction]:
-    """Exact per-area pass percentages as :class:`fractions.Fraction`."""
     return {
         area: Fraction(passed * 100, total)
         for area, (passed, total) in sorted(areas.items())
@@ -365,7 +285,6 @@ def _percent_benchmarks_exact(areas: Mapping[str, Sequence[int]]) -> dict[str, F
 
 
 def _composite_quality_exact(benchmarks: Mapping[str, Fraction]) -> Fraction:
-    """Weighted composite Quality from exact per-area percentages."""
     if not benchmarks:
         return Fraction(0)
     weight_sum = sum(_as_fraction(AREA_WEIGHTS.get(a, 1.0)) for a in benchmarks)
@@ -376,7 +295,6 @@ def _composite_quality_exact(benchmarks: Mapping[str, Fraction]) -> Fraction:
 
 
 def _composite_quality_unrounded(benchmarks: Mapping[str, float]) -> float:
-    """Weighted composite Quality from **unrounded** per-area percentages."""
     if not benchmarks:
         return 0.0
     exact = {a: _as_fraction(v) for a, v in benchmarks.items()}
@@ -384,20 +302,11 @@ def _composite_quality_unrounded(benchmarks: Mapping[str, float]) -> float:
 
 
 def compute_quality(areas: Mapping[str, Sequence[int]]) -> tuple[float, dict[str, float]]:
-    """Weighted composite Quality ``0.0–100.0`` plus per-area percent benchmarks.
-
-    Display values are rounded to 1 decimal here; threshold-driven consumers
-    (Power ladders, weak-axis guards) evaluate the unrounded values via
-    :func:`summarize_group` / :func:`build_patch` instead.
-    """
     raw = _percent_benchmarks_unrounded(areas)
     quality = _composite_quality_unrounded(raw)
     return round(quality, 1), {area: round(pct, 1) for area, pct in raw.items()}
 
 
-#: Tiered non-linear Quality → raw Power ladder (P4A-2), highest tier first;
-#: replaces the legacy linear ``floor(q / 10) + 1`` mapping. Top tiers are
-#: progressively harder to reach: Power 10 requires >= 94% composite quality.
 _POWER_LADDER: tuple[tuple[float, int], ...] = (
     (94.0, 10),
     (88.0, 9),
@@ -412,12 +321,6 @@ _POWER_LADDER: tuple[tuple[float, int], ...] = (
 
 
 def quality_to_raw_power(quality: float | Fraction) -> int:
-    """Deterministic tiered Quality ``0–100`` → raw Power ``1–10`` mapping.
-
-    Non-linear Phase 4A ladder (no local_free cap applied here; see
-    :func:`coverage_power_cap` and :func:`compute_power` for the ceilings that
-    gate the final Power).
-    """
     q = _as_fraction(quality)
     q_clamped = max(Fraction(0), min(Fraction(100), q))
     for threshold, power in _POWER_LADDER:
@@ -426,26 +329,10 @@ def quality_to_raw_power(quality: float | Fraction) -> int:
     return 1
 
 
-# Backwards-compatible alias; the canonical name is ``quality_to_raw_power``.
 quality_to_power = quality_to_raw_power
 
 
 def coverage_power_cap(present_axes: Sequence[str] | Mapping[str, Any]) -> int:
-    """Axis-coverage ceiling on Power for the axes present in one run.
-
-    Single-axis runs never exceed Power 5. Without ``agent_loop`` repo-execution
-    verification, two axes cap at 6 and endpoint-only multi-axis runs (>= 3 axes)
-    cap at 7 — lifting strong endpoint models above the legacy ``local_free <= 6``
-    while Power 8–10 strictly require ``agent_loop``. With ``agent_loop``, runs of
-    <= 3 axes cap at 8; >= 4 axes cap at 10 when both ``coding`` and ``tool_use``
-    are verified, otherwise 9.
-
-    Only canonical :data:`CORE_AXES` count toward coverage; unknown or custom
-    benchmark areas present in the input are ignored so they can never inflate
-    the coverage count or lift a run into a higher cap.
-    """
-    # Mapping input iterates its keys; intersect with CORE_AXES so unknown/custom
-    # benchmark areas never inflate coverage counts.
     axes = set(present_axes) & set(CORE_AXES)
     n = len(axes)
     if n <= 1:
@@ -461,7 +348,6 @@ _WEAK_CORE_AXIS_THRESHOLD_EXACT = Fraction(60, 1)
 
 
 def _rational_decimal_digits(numerator: int, denominator: int, max_digits: int) -> str:
-    """Expand a fractional remainder to decimal digits via exact ``divmod``."""
     digits: list[str] = []
     rem = numerator
     for _ in range(max_digits):
@@ -474,7 +360,6 @@ def _rational_decimal_digits(numerator: int, denominator: int, max_digits: int) 
 
 
 def _format_weak_axis_pct(pct: float | Fraction) -> str:
-    """Display a sub-60% axis score without rounding up to ``60``."""
     frac = _as_fraction(pct)
     whole, rem = divmod(frac.numerator, frac.denominator)
     if rem == 0:
@@ -486,7 +371,6 @@ def _format_weak_axis_pct(pct: float | Fraction) -> str:
 def _weak_core_axis_failures(
     benchmarks: Mapping[str, float | Fraction],
 ) -> list[tuple[str, Fraction]]:
-    """Present weak core axes (``coding``/``tool_use``/``agent_loop``) below 60%."""
     threshold = _WEAK_CORE_AXIS_THRESHOLD_EXACT
     return sorted(
         (area, _as_fraction(pct))
@@ -511,15 +395,6 @@ def _coverage_cap_reason(axes: set[str], cap: int) -> str:
 def compute_power(
     quality: float | Fraction, benchmarks: Mapping[str, float | Fraction]
 ) -> tuple[int, int, int, tuple[str, ...]]:
-    """Return ``(power, raw_power, power_cap, cap_reasons)`` for one calibration.
-
-    ``power = min(raw_power, power_cap)`` where ``power_cap`` folds in the
-    axis-coverage ceiling (:func:`coverage_power_cap`) and the weak core-axis
-    guard (any present ``coding``/``tool_use``/``agent_loop`` axis below
-    :data:`WEAK_CORE_AXIS_THRESHOLD` pins Power at <= 6). The coverage reason is
-    listed only when it actually binds (cap below the raw tier); the weak-axis
-    reason is listed whenever the guard trips.
-    """
     raw_power = quality_to_raw_power(quality)
     cov_cap = coverage_power_cap(benchmarks)
     weak = _weak_core_axis_failures(benchmarks)
@@ -539,33 +414,18 @@ def compute_power(
 
 @dataclass(frozen=True)
 class CalibrationSummary:
-    """Per-group calibration result including partial-axis-coverage context.
-
-    ``raw_power`` / ``power_cap`` / ``cap_reasons`` are Python-side diagnostics
-    (Phase 4A polish P4A-2) and are deliberately **not** part of the manifest v5
-    patch schema emitted by :func:`build_patch`.
-    """
-
     quality: float
     benchmarks: dict[str, float] = field(default_factory=dict)
     axes_present: int = 0
     axes_total: int = len(CORE_AXES)
-    #: Uncapped tiered ladder result before coverage/weak-axis ceilings.
     raw_power: int = 1
-    #: Effective ceiling folded onto ``raw_power`` (10 when uncapped).
     power_cap: int = 10
-    #: Active cap reasons; never emitted into manifest v5 patches.
     cap_reasons: tuple[str, ...] = ()
-    #: Unrounded composite Quality behind :attr:`quality`; thresholds are
-    #: evaluated on this value, never on the 1-decimal display rounding.
     quality_raw: Fraction = field(default_factory=lambda: Fraction(0))
-    #: Unrounded per-area percentages behind :attr:`benchmarks`; never emitted
-    #: into manifest v5 patches (display rounding applies at emission only).
     benchmarks_raw: dict[str, Fraction] = field(default_factory=dict)
 
     @property
     def axis_coverage(self) -> float:
-        """Fraction of core benchmark axes present (``0.0``..``1.0``)."""
         if self.axes_total <= 0:
             return 0.0
         return self.axes_present / self.axes_total
@@ -579,12 +439,6 @@ class CalibrationSummary:
 
 
 def summarize_group(areas: Mapping[str, Sequence[int]]) -> CalibrationSummary:
-    """Quality/benchmarks plus explicit ``axis_coverage`` for one calibration group.
-
-    Power thresholds (tiered ladder, weak core-axis guard) evaluate the
-    **unrounded** percentages and composite Quality; 1-decimal rounding is
-    applied only to the emitted display fields ``quality``/``benchmarks``.
-    """
     benchmarks_exact = _percent_benchmarks_exact(areas)
     quality_exact = _composite_quality_exact(benchmarks_exact)
     benchmarks_raw = dict(benchmarks_exact)
@@ -609,7 +463,7 @@ def summarize_group(areas: Mapping[str, Sequence[int]]) -> CalibrationSummary:
 def _check_date(value: Any, field: str) -> None:
     if not isinstance(value, str) or not _DATE_RE.match(value):
         raise ValueError(f"{field}: expected YYYY-MM-DD date string, got {value!r}")
-    datetime.strptime(value, "%Y-%m-%d")  # rejects impossible dates like 2026-13-40
+    datetime.strptime(value, "%Y-%m-%d")
 
 
 def build_patch(
@@ -628,22 +482,6 @@ def build_patch(
     quality_raw: float | Fraction | None = None,
     benchmarks_raw: Mapping[str, float | Fraction] | None = None,
 ) -> dict[str, Any]:
-    """Build one manifest v5 per-model patch entry (calibration data only).
-
-    Final Power applies the tiered ladder ceiling chain
-    (``min(raw_power, power_cap)`` via :func:`compute_power`); active cap reasons
-    surface concisely inside ``power_provenance.override_reason`` alongside the
-    ``local_free`` cap-lift explanation and the partial-coverage note. Only the
-    seven strict provenance fields and six strict model fields are emitted — the
-    dataclass-level ``raw_power``/``power_cap``/``cap_reasons`` diagnostics never
-    enter the patch. ``axes_present`` (number of core benchmark axes covered by
-    this run) records explicit partial-coverage context when fewer than all
-    :data:`CORE_AXES` are present; the v5 field allowlist itself stays strict.
-    When ``quality_raw``/``benchmarks_raw`` are supplied (from
-    :func:`summarize_group`), Power thresholds evaluate those **unrounded**
-    values; the emitted ``power_provenance.benchmarks`` display values stay
-    1-decimal rounded regardless.
-    """
     if cost_input_per_m is None and deployment_class == "local_free":
         cost_input_per_m = 0.0
     if cost_output_per_m is None and deployment_class == "local_free":
@@ -707,7 +545,6 @@ def _reject_content_leaks(value: Any, path: tuple[str, ...] = ()) -> None:
 
 
 def validate_calibration_patch(manifest: Mapping[str, Any]) -> dict[str, Any]:
-    """Strict manifest v5 validator; raises ``ValueError`` on any violation."""
     if not isinstance(manifest, Mapping):
         raise ValueError("manifest must be a mapping")
     extra_top = set(manifest) - _MANIFEST_FIELDS
@@ -837,7 +674,6 @@ def _emit_yaml(value: Any, indent: int, out: list[str]) -> None:
 
 
 def format_patch_yaml(manifest: Mapping[str, Any]) -> str:
-    """Deterministic stdlib YAML rendering of a validated manifest v5 document."""
     lines: list[str] = []
     _emit_yaml(manifest, 0, lines)
     return "\n".join(lines) + "\n"
@@ -847,22 +683,7 @@ def format_patch_json(manifest: Mapping[str, Any]) -> str:
     return json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
 
 
-# ── easel/fizeau v0.18.0 CalibrationRecord export (item 152) ────────────────
-#
-
-
 def _parse_rfc3339_utc(value: Any) -> datetime | None:
-    """Parse a strict Go ``time.RFC3339`` timestamp into UTC; ``None`` invalid.
-
-    Only the exact ``YYYY-MM-DDTHH:MM:SS`` grammar with 1–9 optional fractional
-    digits and an explicit ``Z``/``±HH:MM`` zone is accepted — no stripping or
-    padding, no space separator, no lowercase ``t``/``z``, no missing seconds,
-    no trailing newline, and no non-ASCII Unicode decimal digits.
-    Calendar components (month/day incl. leap years), clock ranges, and offset
-    bounds (``0 <= off_h <= 23``, ``0 <= off_m <= 59``) are validated manually
-    so behavior is identical on Python 3.10–3.13+ without relying on
-    ``datetime.fromisoformat`` leniency.
-    """
     if not isinstance(value, str):
         return None
     match = _RFC3339_STRICT_RE.fullmatch(value)
@@ -882,7 +703,7 @@ def _parse_rfc3339_utc(value: Any) -> datetime | None:
             int(frac[:6].ljust(6, "0")) if frac else 0,
         )
     except ValueError:
-        return None  # invalid calendar date or clock component (month, leap day, ...)
+        return None
     if zone_text == "Z":
         offset = timedelta(0)
     else:
@@ -896,12 +717,10 @@ def _parse_rfc3339_utc(value: Any) -> datetime | None:
 
 
 def _format_utc_z(moment: datetime) -> str:
-    """Render a datetime as RFC 3339 UTC ``YYYY-MM-DDTHH:MM:SSZ`` (Go-parseable)."""
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _numeric_positive(value: Any) -> float | None:
-    """Finite ``> 0`` number (never ``bool``); ``None`` otherwise."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     num = float(value)
@@ -909,7 +728,6 @@ def _numeric_positive(value: Any) -> float | None:
 
 
 def _row_completion_tokens(record: Mapping[str, Any]) -> float | None:
-    """Measured completion/output token count for one row; ``None`` unmeasured."""
     tokens = record.get("tokens")
     candidates: list[Any] = []
     if isinstance(tokens, Mapping):
@@ -923,7 +741,6 @@ def _row_completion_tokens(record: Mapping[str, Any]) -> float | None:
 
 
 def _row_wall_seconds(timing: Mapping[str, Any]) -> float | None:
-    """Wall-clock latency in seconds from ``wall_seconds``/``latency_s``/``wall_ms``."""
     for key in ("wall_seconds", "latency_s"):
         wall = _numeric_positive(timing.get(key))
         if wall is not None:
@@ -933,15 +750,6 @@ def _row_wall_seconds(timing: Mapping[str, Any]) -> float | None:
 
 
 def _row_speed_evidence(record: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Provenance-tagged decode-throughput evidence for one row; ``None`` when
-    unmeasured.
-
-    Kinds: ``"decode"`` (``decode_ms > 0`` plus measured completion tokens),
-    ``"server_decode"`` (server-reported ``decode_tokens_per_sec > 0``), or
-    ``"wall"`` (wall-clock latency plus measured completion tokens) — strictly
-    derived from measured timing plus output-token fields present on the input
-    envelope, never fabricated.
-    """
     timing = record.get("timing")
     timing = timing if isinstance(timing, Mapping) else {}
     tokens = _row_completion_tokens(record)
@@ -958,15 +766,6 @@ def _row_speed_evidence(record: Mapping[str, Any]) -> dict[str, Any] | None:
 
 
 def _single_provenance_speed(evidence: Sequence[Mapping[str, Any]]) -> float | None:
-    """One consistent throughput across contributing rows; ``None`` when mixed.
-
-    Decode-only provenance wins: token-weighted ``sum(tokens) / sum(decode_s)``
-    when every contributing row carries ``decode_ms`` + completion tokens,
-    else the arithmetic mean of ``decode_tokens_per_sec`` when every row
-    carries it. Otherwise pure wall-clock provenance computes token-weighted
-    ``sum(tokens) / sum(wall_s)``. Mixed decode-only and wall-clock rows (or
-    incomplete decode coverage) never average into one record.
-    """
     if not evidence:
         return None
     kinds = {str(row["kind"]) for row in evidence}
@@ -978,21 +777,19 @@ def _single_provenance_speed(evidence: Sequence[Mapping[str, Any]]) -> float | N
         if kinds == {"server_decode"}:
             values = [float(row["tokens_per_sec"]) for row in evidence]
             return sum(values) / len(values)
-        return None  # decode_ms rows and server-report-only rows disagree
+        return None
     if kinds == {"wall"}:
         total_tokens = sum(float(row["tokens"]) for row in evidence)
         total_seconds = sum(float(row["seconds"]) for row in evidence)
         return total_tokens / total_seconds if total_seconds > 0 else None
-    return None  # mixed decode-only and wall-clock provenance
+    return None
 
 
 def _normalize_zero(value: float) -> float:
-    """``0.0`` for any zero-valued float so a signed ``-0.0`` never ships."""
     return 0.0 if value == 0 else value
 
 
 def _record_suite(suite_prefix: str, axis: str, think_mode: str) -> str:
-    """``f"{prefix}/{axis}"`` plus the ``:think-on``/``:think-off`` disambiguator."""
     suite = f"{suite_prefix}/{axis}"
     if think_mode in ("on", "off"):
         suite += f":think-{think_mode}"
@@ -1000,7 +797,6 @@ def _record_suite(suite_prefix: str, axis: str, think_mode: str) -> str:
 
 
 def _explicit_row_quant(record: Mapping[str, Any]) -> str | None:
-    """Explicit ``quant`` metadata on one row (never ``backend``); stripped."""
     value = record.get("quant")
     if value is None:
         value = _meta(record).get("quant")
@@ -1017,43 +813,6 @@ def build_calibration_records(
     quant_label: str | None = None,
     captured_at: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Build the ``[]modelcatalog.CalibrationRecord`` export list (item 152).
-
-    Emits one record per graded area (``f"{suite_prefix}/{area}"``) plus one
-    composite record (``f"{suite_prefix}/composite"``) per calibration group;
-    records whose resolved ``thinking_mode`` is ``"on"``/``"off"`` carry the
-    ``:think-on``/``:think-off`` suite suffix so both variants never overwrite
-    each other in ``fizeau``'s ``ApplyCalibration`` deduplication by
-    ``(suite, quant_label)``. ``quality`` is the unrounded area pass rate /
-    composite percentage divided by ``100.0`` (cleanly rounded to 6 decimals,
-    with ``-0.0`` normalized to ``0.0``); ``speed_tokens_per_sec`` appears only
-    when measured from timing plus output-token fields on the input rows using
-    ONE consistent provenance per record (decode-only vs wall-clock speeds are
-    never averaged together). Deterministically sorted by
-    ``(model_id, suite, quant_label)``.
-
-    ``quant_label`` derives strictly from explicit ``quant`` metadata on the
-    input rows (missing/empty/``"unknown"``/``"default"`` placeholders omit it)
-    or an explicit non-empty ``--quant-label`` override — NEVER from the row's
-    ``backend``, and ``group_key`` grouping stays untouched. A group carrying
-    more than one distinct explicit ``quant`` value raises ``ValueError``.
-
-    Every emitted record must own a unique ``(model_id, suite, quant_label)``
-    slot: when distinct groups would collapse onto the same slot (differing
-    ``thinking_style``, differing backends/quants collapsed by a global
-    ``--quant-label``, or unknown think mode), ``ValueError`` is raised with
-    guidance to narrow via ``--thinking-mode`` / ``--quant`` instead of letting
-    ``easel/fizeau`` silently deduplicate colliding entries.
-
-    ``captured_at`` precedence: explicit strict Go RFC 3339 ``captured_at``
-    argument (normalized to UTC ``Z``), else the latest valid timestamp among
-    the group's input rows normalized to UTC ``Z``, else current UTC time.
-    Raises ``ValueError`` for a ``suite_prefix`` that is empty or contains
-    whitespace, ``:``, or ``#`` (which could spoof the ``:think-on`` /
-    ``:think-off`` suffixes), for an empty/whitespace-only ``quant_label``
-    override, for conflicting explicit quants inside one group, for slot
-    collisions, or for an invalid explicit ``captured_at``.
-    """
     prefix = suite_prefix if isinstance(suite_prefix, str) else ""
     if not prefix or any(char.isspace() for char in prefix) or ":" in prefix or "#" in prefix:
         raise ValueError(
@@ -1092,7 +851,6 @@ def build_calibration_records(
         row_quant = _explicit_row_quant(record)
         if row_quant is not None:
             group_quants.setdefault(key, set()).add(row_quant)
-        # Timing evidence tracks only rows that actually contribute grading.
         if _row_passed_total(record) is None:
             continue
         area = normalize_area(record.get("area"))
@@ -1113,7 +871,6 @@ def build_calibration_records(
                 f"quant values {sorted(group_quant_values)}; one group must carry a single "
                 f"quant label (narrow with --quant <quant_or_backend>)"
             )
-        # Strictly explicit quant metadata or the CLI override — never backend.
         quant = (
             explicit_quant if explicit_quant is not None else next(iter(group_quant_values), None)
         )
@@ -1126,7 +883,7 @@ def build_calibration_records(
         for area, counts in sorted(areas.items()):
             passed, total = counts
             if total <= 0:
-                continue  # n_graded must be int > 0; skip unusable buckets
+                continue
             total_graded += total
             pct_exact = Fraction(passed * 100, total)
             record: dict[str, Any] = {
@@ -1197,7 +954,6 @@ def build_calibration_records(
 
 
 def _record_leak_errors(value: Any, path: tuple[str, ...] = ()) -> list[str]:
-    """Zero content-leak keys / sensitive substrings anywhere inside a record."""
     errors: list[str] = []
     forbidden = _CONTENT_KEYS | _CALIBRATE_LEAK_KEYS
     where = "/".join(path) if path else "record"
@@ -1224,23 +980,7 @@ def _record_leak_errors(value: Any, path: tuple[str, ...] = ()) -> list[str]:
 
 
 def validate_calibration_records(records: Any) -> list[str]:
-    """Strict ``[]CalibrationRecord`` validator; returns a list of error strings.
-
-    An empty list means the export is safe for ``easel/fizeau`` v0.18.0
-    ``ApplyCalibration``. Enforces the exact Go struct contract: required /
-    optional field allowlist, trimmed non-empty ``model_id``/``suite``,
-    ``method == "empirical_calibration"``, ``n_graded`` int > 0 (never bool),
-    finite ``quality`` within ``[0.0, 1.0]`` (never bool), optional
-    ``speed_tokens_per_sec`` finite ``>= 0`` (never bool), optional non-empty
-    ``quant_label``, strict Go ``time.RFC3339`` ``captured_at`` (exact
-    ``YYYY-MM-DDTHH:MM:SS[.fraction]`` grammar with an explicit ``Z``/``±HH:MM``
-    zone — no stripping, padding, space separator, lowercase ``t``/``z``, or
-    missing seconds), **no** duplicate ``(model_id, suite, quant_label)`` slot
-    entries regardless of differing ``captured_at`` (``ApplyCalibration``
-    deduplicates per model by ``(suite, quant_label)``, so a colliding entry
-    would silently overwrite its twin), and zero content-leak keys or sensitive
-    substrings.
-    """
+    """Strict ``[]CalibrationRecord`` validator; returns a list of error strings."""
     if not isinstance(records, list) or not records:
         return ["records must be a non-empty list of CalibrationRecord mappings"]
     errors: list[str] = []
@@ -1319,12 +1059,10 @@ def validate_calibration_records(records: Any) -> list[str]:
 
 
 def format_records_json(records: Sequence[Mapping[str, Any]]) -> str:
-    """Deterministic JSON rendering of a validated ``[]CalibrationRecord`` list."""
     return json.dumps(list(records), indent=2, ensure_ascii=False, allow_nan=False) + "\n"
 
 
 def format_records_yaml(records: Sequence[Mapping[str, Any]]) -> str:
-    """Deterministic stdlib YAML sequence rendering of ``[]CalibrationRecord``."""
     items = list(records)
     if not items:
         return "[]\n"
@@ -1574,5 +1312,5 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     raise SystemExit(main())
