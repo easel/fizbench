@@ -477,9 +477,6 @@ def execute_python_tests(
     if entry_point and entry_point.strip():
         with tempfile.TemporaryDirectory(prefix="fizbench_code_exec_") as tmpdir:
             cpu_limit = max(1, math.ceil(timeout_s) + 1)
-            # Run a copy of the worker from the empty sandbox cwd so the
-            # candidate cannot locate the package tree (and its unit-test
-            # fixtures) through sys.argv[0] or sys.path[0].
             worker_copy = Path(tmpdir) / "_code_exec_worker.py"
             shutil.copyfile(_WORKER_PATH, worker_copy)
             proc = subprocess.Popen(

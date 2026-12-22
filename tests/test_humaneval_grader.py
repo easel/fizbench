@@ -225,8 +225,6 @@ import os
 from pathlib import Path
 
 def probe():
-    # The sandbox cwd holds only the trusted worker copy; no grader data,
-    # fixtures, or answer keys may appear beside it.
     entries = sorted(path.name for path in Path.cwd().iterdir())
     clean = entries == ["_code_exec_worker.py"]
     if clean and EXIT_EARLY:
@@ -434,8 +432,6 @@ def test_code_exec_kills_process_group_grandchildren(monkeypatch, tmp_path, time
         "from pathlib import Path\n"
         "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
         f"Path({str(pid_file)!r}).write_text(str(child.pid), encoding='utf-8')\n"
-        # Read the real worker source before candidate restrictions apply, then
-        # exec it in-place; the sandbox cwd cannot reach files outside itself.
         f"_source = Path({str(code_exec._WORKER_PATH)!r}).read_text(encoding='utf-8')\n"
         "sys.argv = ['_code_exec_worker', sys.argv[1]]\n"
         "exec(compile(_source, '_code_exec_worker.py', 'exec'),"
@@ -505,8 +501,6 @@ def test_code_exec_worker_survives_missing_resource_module(monkeypatch, tmp_path
     worker_path = tmp_path / "test_worker.py"
     worker_path.write_text(
         "import sys\n"
-        # Read the real worker source before candidate restrictions apply; the
-        # sandbox cwd cannot reach files outside itself afterwards.
         f"_source = open({str(code_exec._WORKER_PATH)!r}, encoding='utf-8').read()\n"
         "sys.modules['resource'] = None\n"
         "sys.argv = ['_code_exec_worker', sys.argv[1]]\n"

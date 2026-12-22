@@ -61,9 +61,6 @@ def _restrict_candidate() -> None:
     def blocked_process(*args: Any, **kwargs: Any) -> None:
         raise PermissionError("process spawning disabled in fizbench code-exec sandbox")
 
-    # Deny file opens that resolve outside the sandbox working directory so the
-    # candidate cannot reach fixtures, answer keys, or host files. Interpreter
-    # stdlib stays readable so lazily imported modules keep working.
     allowed_roots: list[str] = []
     try:
         allowed_roots.append(os.path.realpath(os.getcwd()))
@@ -214,7 +211,5 @@ if __name__ == "__main__":
     import sys
 
     cpu_limit = int(sys.argv[1])
-    # Drop the worker location and any inherited arguments before loading the
-    # candidate so sys.argv leaks no paths from the operator's machine.
     sys.argv.clear()
     _main(cpu_limit)
