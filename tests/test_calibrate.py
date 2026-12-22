@@ -1,10 +1,3 @@
-"""Phase 3 unit tests: multi-axis Quality/Power calibration, skipped-row
-exclusion, local_free override, manifest v5 strict validation, JSON/YAML
-formatting, and the ``python -m fizbench.calibrate`` CLI end-to-end (item 152).
-Also covers the item-152 ``easel/fizeau`` v0.18.0 ``CalibrationRecord``
-export/validation and the opt-in ``--records-out`` CLI flags.
-"""
-
 from __future__ import annotations
 
 import json
@@ -57,9 +50,6 @@ def _row(area: str, passed: bool, model: str = "free-x") -> dict[str, object]:
     return {"area": area, "model": model, "pass": passed}
 
 
-# ── Multi-axis scoring + skipped_ctx_limit exclusion ────────────────────────
-
-
 def test_aggregate_excludes_skipped_ctx_limit_rows():
     rows = [
         _row("longctx", True),
@@ -74,7 +64,6 @@ def test_aggregate_excludes_skipped_ctx_limit_rows():
     ]
     groups = aggregate_results(rows)
     areas = groups[("free-x", "default", "unknown", "default")]
-    # Skipped rows dropped: long_context is 1/1, never 1/2 or 1/3.
     assert areas["long_context"] == [1, 1]
     assert sum(t for _, t in areas.values()) == 3
 
@@ -82,7 +71,6 @@ def test_aggregate_excludes_skipped_ctx_limit_rows():
 def test_compute_quality_weighted_composite():
     quality, benchmarks = compute_quality({"reasoning": [3, 4], "coding": [2, 2]})
     assert benchmarks == {"coding": 100.0, "reasoning": 75.0}
-    # P4A-2 difficulty weights: reasoning 1.25, coding 1.5.
     expected = round((75.0 * 1.25 + 100.0 * 1.5) / (1.25 + 1.5), 1)
     assert quality == expected
 
@@ -113,7 +101,6 @@ def test_compute_quality_weighted_composite():
     ],
 )
 def test_quality_to_raw_power_tiered_ladder(quality, power):
-    # Tiered non-linear ladder replaces the legacy linear floor(q/10)+1 mapping.
     assert quality_to_raw_power(quality) == power
 
 
@@ -124,55 +111,42 @@ def test_quality_to_power_alias_matches_raw_ladder():
 @pytest.mark.parametrize(
     "axes,cap",
     [
-        (("reasoning",), 5),  # single axis never exceeds Power 5
-        (("agent_loop",), 5),  # ...even when the lone axis is agent_loop
+        (("reasoning",), 5),
+        (("agent_loop",), 5),
         (("coding", "long_context"), 6),
-        (("coding", "agent_loop"), 8),  # agent_loop within <= 3 axes
-        (("coding", "reasoning", "tool_use"), 7),  # endpoint-only multi-axis lift
+        (("coding", "agent_loop"), 8),
+        (("coding", "reasoning", "tool_use"), 7),
         (("agent_loop", "coding", "tool_use", "reasoning"), 10),
         (("coding", "reasoning", "tool_use", "long_context", "agent_loop"), 10),
-        (("agent_loop", "coding", "reasoning", "long_context"), 9),  # tool_use missing
-        (("agent_loop", "coding", "tool_use", "math"), 10),  # extra area changes nothing
+        (("agent_loop", "coding", "reasoning", "long_context"), 9),
+        (("agent_loop", "coding", "tool_use", "math"), 10),
         (("reasoning", "long_context", "math"), 7),
     ],
 )
 def test_coverage_power_cap_table(axes, cap):
     assert coverage_power_cap(axes) == cap
-    # Mapping form (axis -> score) behaves identically.
     assert coverage_power_cap({a: 90.0 for a in axes}) == cap
 
 
 def test_coverage_power_cap_ignores_non_core_axes():
-    # Regression (item 152 review P1): unknown/custom benchmark areas must not
-    # inflate the coverage count or lift a run into a higher cap.
-    # One core axis + two custom areas stays single-axis capped at 5.
     assert coverage_power_cap({"coding": 95.0, "custom_a": 95.0, "custom_b": 95.0}) == 5
     assert coverage_power_cap(["coding", "custom_a", "custom_b"]) == 5
-    # Zero core axes stays capped at 5.
     assert coverage_power_cap({"custom_only": 95.0}) == 5
     assert coverage_power_cap(["custom_only"]) == 5
-    # Three core axes with agent_loop stay capped at 8 even with a custom area.
     mixed = {"agent_loop": 95.0, "coding": 95.0, "tool_use": 95.0, "custom_x": 95.0}
     assert coverage_power_cap(mixed) == 8
     assert coverage_power_cap(list(mixed)) == 8
-    # ...and it flows through compute_power: raw 10 is held to the coverage cap,
-    # with the reason text describing the true core-axis count (<=3 axes).
     power, _raw, cap, reasons = compute_power(95.0, mixed)
     assert cap == 8 and power == 8
     assert CAP_REASON_AGENT_LOOP_LE3.format(cap=8) in reasons
 
 
 def test_compute_power_custom_areas_do_not_lift_cap():
-    # A strong single-core-area run plus junk areas keeps the single-axis cap 5
-    # and names it in the reason string.
     benchmarks = {"coding": 95.0, "custom_a": 95.0, "custom_b": 95.0}
     power, raw_power, cap, reasons = compute_power(95.0, benchmarks)
     assert raw_power == 10
     assert cap == 5 and power == 5
     assert CAP_REASON_SINGLE_AXIS.format(cap=5) in reasons
-
-
-# ── local_free override provenance ──────────────────────────────────────────
 
 
 def _strong_local_free_patch() -> dict[str, object]:
@@ -214,9 +188,6 @@ def test_hosted_model_without_costs_renders_null():
     assert prov["override_reason"] is None
 
 
-# ── Manifest v5 strict validation ───────────────────────────────────────────
-
-
 def _valid_manifest() -> dict[str, object]:
     patch = _strong_local_free_patch()
     return build_manifest([patch], catalog_version="2026-12-14")
@@ -254,9 +225,6 @@ def test_validate_accepts_strong_manifest():
     validate_calibration_patch(_valid_manifest())
 
 
-# ── Formatters + CLI end-to-end ─────────────────────────────────────────────
-
-
 def test_formatters_round_trip_structurally():
     manifest = _valid_manifest()
     parsed_json = json.loads(format_patch_json(manifest))
@@ -264,7 +232,6 @@ def test_formatters_round_trip_structurally():
     yaml_text = format_patch_yaml(manifest)
     assert yaml_text.startswith('manifest_version: 5\ncatalog_version: "2026-12-14"\n')
     assert f"power: {manifest['patches'][0]['power']}\n" in yaml_text
-    # Deterministic: repeated formatting is byte-identical.
     assert format_patch_yaml(manifest) == yaml_text
 
 
@@ -349,8 +316,6 @@ def test_cli_end_to_end_from_phase2b_envelope(tmp_path):
     assert patch["model"] == "free-x"
     assert 1 <= patch["power"] <= 10
     assert patch["power_provenance"]["benchmarks"] == {"coding": 80.0, "reasoning": 90.0}
-    # Two-axis coverage without agent_loop caps at Power 6; partial coverage
-    # (2 of 6 core axes) is still recorded explicitly, v5-valid.
     assert patch["power"] == 6
     assert patch["power_provenance"]["override_reason"] == "; ".join(
         [
@@ -371,9 +336,6 @@ def test_load_rows_accepts_jsonl_and_rejects_bad_schema(tmp_path):
     bad.write_text(json.dumps({"schema_version": "wrong/v9", "records": []}))
     with pytest.raises(ValueError):
         load_rows(str(bad))
-
-
-# ── R1B: think-mode pooling (P1-3) ──────────────────────────────────────────
 
 
 def test_think_true_and_false_with_same_style_never_pool():
@@ -407,9 +369,6 @@ def test_group_key_absent_think_is_unknown():
     assert key == ("m", "default", "unknown", "default")
 
 
-# ── R1B: grader-version pooling refusal (P1-3) ──────────────────────────────
-
-
 def test_conflicting_grader_versions_refuse_pooling():
     rows = [
         {**_row("reasoning", True), "grader_version": "reasoning=1"},
@@ -426,15 +385,11 @@ def test_matching_or_missing_grader_versions_pool_normally():
     ]
     groups = aggregate_results(same)
     assert groups[("free-x", "default", "unknown", "default")]["reasoning"] == [1, 2]
-    # Distinct areas may carry their own grader versions; nulls never clash.
     across = [
         {**_row("reasoning", True), "grader_version": "reasoning=1"},
         {**_row("math", True), "grader_version": "math=3"},
     ]
     assert len(aggregate_results(across)) == 1
-
-
-# ── R1B: CLI multi-variant disambiguation (P1-3) ────────────────────────────
 
 
 def _think_variant_rows(tmp_path):
@@ -535,9 +490,6 @@ def test_cli_filtered_by_quant_succeeds(tmp_path):
     assert 'model: "free-x"' in out.read_text()
 
 
-# ── R1B: valid YAML for empty lists/dicts (P1-6) ────────────────────────────
-
-
 def test_empty_patch_list_serializes_as_yaml_sequence():
     manifest = build_manifest([], catalog_version="2026-12-14")
     validate_calibration_patch(manifest)
@@ -558,9 +510,6 @@ def test_nested_empty_containers_serialize_unquoted():
     assert '"{}"' not in text and '"[]" ' not in text
 
 
-# ── R1B: axis coverage on partial runs (P2-5) ───────────────────────────────
-
-
 def test_axis_coverage_computed_on_partial_run():
     summary = summarize_group({"reasoning": [9, 10], "coding": [8, 10]})
     assert summary.axes_present == 2
@@ -579,7 +528,6 @@ def test_partial_coverage_recorded_in_override_reason_still_v5_valid():
         axes_present=2,
     )
     prov = patch["power_provenance"]
-    # Raw tier says 8, but two-axis coverage without agent_loop caps at 6.
     assert patch["power"] == 6
     assert prov["override_reason"] == "; ".join(
         [
@@ -670,9 +618,6 @@ def test_cli_require_full_axes_refuses_partial_runs(tmp_path):
     assert out_full.exists()
 
 
-# ── R1B: content-leak tightening ────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     "payload",
     [
@@ -696,11 +641,8 @@ def test_reject_content_leaks_allows_reasoning_axis_under_benchmarks():
 def test_validate_accepts_reasoning_benchmark_axis_key():
     manifest = _valid_manifest()
     benchmarks = manifest["patches"][0]["power_provenance"]["benchmarks"]
-    assert "reasoning" in benchmarks  # the strong local_free patch scores reasoning
+    assert "reasoning" in benchmarks
     validate_calibration_patch(manifest)
-
-
-# ── P4A-2: Phase 4A empirical regressions, guards, frontier unlock ─────────
 
 
 def _scored_row(area: str, passed: int, total: int, model: str = "m") -> dict[str, object]:
@@ -725,7 +667,6 @@ def test_phase4a_single_axis_reasoning_80_caps_at_power_5():
         catalog_version="2026-12-14",
         axes_present=summary.axes_present,
     )
-    # Legacy linear mapping said 9; a single axis never exceeds Power 5.
     assert patch["power"] == 5
 
 
@@ -741,17 +682,16 @@ def test_phase4a_two_axis_coding_longctx_caps_at_power_6():
         catalog_version="2026-12-14",
         axes_present=summary.axes_present,
     )
-    # Legacy linear mapping said 10; two axes without agent_loop cap at 6.
     assert patch["power"] == 6
 
 
 def test_phase4a_endpoint_only_four_axes_lift_local_free_to_power_7():
     summary = _single_group_summary(
         [
-            _scored_row("code-exec", 19, 20),  # coding 95.0
-            _scored_row("ds4-eval", 19, 20),  # reasoning 95.0
-            _scored_row("forge", 19, 20),  # tool_use 95.0
-            _scored_row("longctx", 8, 8),  # long_context 100.0
+            _scored_row("code-exec", 19, 20),
+            _scored_row("ds4-eval", 19, 20),
+            _scored_row("forge", 19, 20),
+            _scored_row("longctx", 8, 8),
         ]
     )
     assert summary.axes_present == 4
@@ -765,7 +705,6 @@ def test_phase4a_endpoint_only_four_axes_lift_local_free_to_power_7():
         deployment_class="local_free",
         axes_present=summary.axes_present,
     )
-    # Endpoint-only evidence lifts above legacy local_free <= 6 but never to 8-10.
     assert patch["power"] == 7
     reason = patch["power_provenance"]["override_reason"]
     assert CAP_REASON_ENDPOINT_ONLY.format(cap=7) in reason
@@ -777,10 +716,10 @@ def test_phase4a_endpoint_only_four_axes_lift_local_free_to_power_7():
 def test_weak_core_axis_guard_blocks_high_recall_masking_broken_coding():
     summary = _single_group_summary(
         [
-            _scored_row("code-exec", 3, 8),  # coding 37.5% -> weak core axis
-            _scored_row("longctx", 4, 4),  # long_context 100%
-            _scored_row("ds4-eval", 9, 10),  # reasoning 90%
-            _scored_row("forge", 17, 20),  # tool_use 85%
+            _scored_row("code-exec", 3, 8),
+            _scored_row("longctx", 4, 4),
+            _scored_row("ds4-eval", 9, 10),
+            _scored_row("forge", 17, 20),
         ]
     )
     assert summary.benchmarks == {
@@ -790,7 +729,7 @@ def test_weak_core_axis_guard_blocks_high_recall_masking_broken_coding():
         "tool_use": 85.0,
     }
     assert summary.raw_power == 6
-    assert summary.power_cap == 6  # weak-axis guard binds under coverage cap 7
+    assert summary.power_cap == 6
     expected_weak_reason = CAP_REASON_WEAK_CORE.format(detail="coding 37.5% < 60%", cap=6)
     assert expected_weak_reason in summary.cap_reasons
     patch = build_patch(
@@ -800,7 +739,6 @@ def test_weak_core_axis_guard_blocks_high_recall_masking_broken_coding():
         catalog_version="2026-12-14",
         axes_present=summary.axes_present,
     )
-    # High needle/recall scores cannot mask broken code execution: capped <= 6.
     assert patch["power"] <= 6
     assert expected_weak_reason in patch["power_provenance"]["override_reason"]
 
@@ -820,7 +758,6 @@ def test_frontier_agent_loop_with_core_axes_unlocks_power_10():
         axes_present=summary.axes_present,
     )
     assert patch["power"] == 10
-    # Only the honest partial-coverage note remains (4 of 6 core axes).
     assert patch["power_provenance"]["override_reason"] == PARTIAL_COVERAGE_NOTE.format(
         present=4, total=len(CORE_AXES)
     )
@@ -846,7 +783,7 @@ def test_frontier_without_tool_use_caps_at_power_9():
     summary = _single_group_summary(rows)
     assert summary.axes_present == 4
     assert summary.raw_power == 10
-    assert summary.power_cap == 9  # agent_loop present, tool_use missing
+    assert summary.power_cap == 9
     patch = build_patch(
         "frontier-x",
         quality=summary.quality,
@@ -880,7 +817,6 @@ def test_emitted_patches_have_zero_schema_additions_and_no_leaks():
     )
     manifest = build_manifest([patch], catalog_version="2026-12-14")
     validated = validate_calibration_patch(manifest)
-    # The dataclass carries diagnostics that must never reach emitted documents.
     assert isinstance(summary.raw_power, int)
     assert isinstance(summary.power_cap, int)
     assert isinstance(summary.cap_reasons, tuple)
@@ -893,27 +829,22 @@ def test_emitted_patches_have_zero_schema_additions_and_no_leaks():
     for diagnostic in ("raw_power", "power_cap", "cap_reasons"):
         assert diagnostic not in json_text
         assert diagnostic not in yaml_text
-    # Content-leak checks stay intact on the emitted document shape.
     leaked = json.loads(json_text)
     leaked["patches"][0]["power_provenance"]["reasoning_content"] = "trace"
     with pytest.raises(ValueError):
         validate_calibration_patch(leaked)
 
 
-# ── Slice S2 (Finding #5): thresholds evaluate unrounded percentages ────────
-
-
 def test_weak_axis_guard_trips_on_unrounded_below_sixty_despite_display_rounding():
-    # coding 59.96% displays as 60.0 but must still trip the weak-axis guard.
     summary = _single_group_summary(
         [
-            _scored_row("code-exec", 5996, 10000),  # coding 59.96%
+            _scored_row("code-exec", 5996, 10000),
             _scored_row("agent_loop", 1000, 1000),
             _scored_row("forge", 1000, 1000),
             _scored_row("ds4-eval", 1000, 1000),
         ]
     )
-    assert summary.benchmarks["coding"] == 60.0  # display rounding hides the dip
+    assert summary.benchmarks["coding"] == 60.0
     assert summary.power_cap == 6
     expected_weak_reason = CAP_REASON_WEAK_CORE.format(detail="coding 59.96% < 60%", cap=6)
     assert expected_weak_reason in summary.cap_reasons
@@ -928,14 +859,13 @@ def test_weak_axis_guard_trips_on_unrounded_below_sixty_despite_display_rounding
     )
     assert patch["power"] == 6
     assert expected_weak_reason in patch["power_provenance"]["override_reason"]
-    # Display emission stays rounded even though thresholds saw 59.96.
     assert patch["power_provenance"]["benchmarks"]["coding"] == 60.0
 
 
 def test_weak_axis_guard_does_not_trip_at_exactly_sixty():
     summary = _single_group_summary(
         [
-            _scored_row("code-exec", 6000, 10000),  # coding 60.00%
+            _scored_row("code-exec", 6000, 10000),
             _scored_row("agent_loop", 1000, 1000),
             _scored_row("forge", 1000, 1000),
             _scored_row("ds4-eval", 1000, 1000),
@@ -947,17 +877,14 @@ def test_weak_axis_guard_does_not_trip_at_exactly_sixty():
 
 
 def test_composite_quality_tier_uses_unrounded_value_not_display_rounding():
-    # Weighted composite 93.96% displays as 94.0 but must stay raw tier 9.
     summary = summarize_group({"reasoning": [9396, 10000]})
-    assert summary.quality == 94.0  # display rounding crosses the tier boundary
-    assert quality_to_raw_power(round(summary.quality, 1)) == 10  # what rounding would give
-    assert summary.raw_power == 9  # unrounded 93.96 keeps tier 9
+    assert summary.quality == 94.0
+    assert quality_to_raw_power(round(summary.quality, 1)) == 10
+    assert summary.raw_power == 9
     assert quality_to_raw_power(93.96) == 9
 
 
 def test_exact_boundary_fixture_emits_power_ten_not_nine():
-    # 966/1000 agent_loop, 951/1000 coding, 935/1000 tool_use, 824/1000 math
-    # → exact weighted Quality 94 → Power 10 (not float-undershoot tier 9).
     areas = {
         "agent_loop": [966, 1000],
         "coding": [951, 1000],
@@ -1031,7 +958,6 @@ def _envelope_for_axes(model: str, axes: dict[str, tuple[int, int]]) -> dict:
 
 
 def test_cli_exact_fraction_four_axes_one_pass_below_94_emits_power_nine(tmp_path):
-    """10**18 denominator: composite ~93.999…% must cap Power at 9, not float-overshoot 10."""
     denom = 10**18
     one_below_94 = 94 * 10**16 - 1
     envelope = _envelope_for_axes(
@@ -1065,7 +991,6 @@ def test_cli_exact_fraction_four_axes_one_pass_below_94_emits_power_nine(tmp_pat
 
 
 def test_cli_exact_fraction_coding_one_pass_below_60_emits_power_six(tmp_path):
-    """10**18 denominator: coding 60·10**16−1 passes must weak-cap Power at 6 with <60% reason."""
     denom = 10**18
     coding_one_below = 60 * 10**16 - 1
     envelope = _envelope_for_axes(
@@ -1099,9 +1024,6 @@ def test_cli_exact_fraction_coding_one_pass_below_60_emits_power_six(tmp_path):
     assert "60% < 60%" not in text
     assert "60.00% < 60%" not in text
     assert "< 60" in text
-
-
-# ── easel/fizeau v0.18.0 CalibrationRecord export (item 152) ────────────────
 
 
 def _record_row(
@@ -1175,10 +1097,8 @@ def test_build_records_area_composite_and_deterministic_order():
         ]
     )
     by_suite = {r["suite"]: r for r in records}
-    # quality is the unrounded pass-rate percentage divided by 100.0.
     assert by_suite["fizbench/reasoning:think-off"]["quality"] == 0.75
     assert by_suite["fizbench/coding:think-off"]["quality"] == 0.5
-    # Composite weights coding 1.5 / reasoning 1.25 over unrounded percentages.
     expected_composite = round((50.0 * 1.5 + 75.0 * 1.25) / (1.5 + 1.25) / 100.0, 6)
     assert by_suite["fizbench/composite:think-off"]["quality"] == expected_composite
     assert by_suite["fizbench/composite:think-off"]["n_graded"] == 6
@@ -1186,11 +1106,8 @@ def test_build_records_area_composite_and_deterministic_order():
     for record in records:
         assert record["model_id"] == "free-x"
         assert record["method"] == "empirical_calibration"
-        # Latest input timestamp wins, normalized to UTC Z.
         assert record["captured_at"] == "2026-12-15T05:00:00Z"
-        # No measured quantization on these rows -> quant_label omitted.
         assert "quant_label" not in record
-    # Deterministic rebuild yields byte-identical JSON.
     assert format_records_json(records) == format_records_json(build_calibration_records(rows))
 
 
@@ -1200,7 +1117,7 @@ def test_build_records_think_on_off_never_collide():
     ]
     records = build_calibration_records(rows)
     suites = [(r["suite"], r.get("quant_label")) for r in records]
-    assert len(suites) == len(set(suites))  # no fizeau ApplyCalibration dedup collisions
+    assert len(suites) == len(set(suites))
     by_suite = {r["suite"]: r for r in records}
     assert by_suite["fizbench/reasoning:think-off"]["quality"] == 0.75
     assert by_suite["fizbench/reasoning:think-on"]["quality"] == 1.0
@@ -1226,7 +1143,6 @@ def test_build_records_quant_label_resolution_and_override():
     assert all("quant_label" not in r for r in unknown)
     blank_quant = build_calibration_records([_record_row("reasoning", 1, 1, quant="  ")])
     assert all("quant_label" not in r for r in blank_quant)
-    # Explicit override wins even when the group has no measured quant.
     forced = build_calibration_records(
         [_record_row("reasoning", 1, 1, quant=None)], quant_label="fp16"
     )
@@ -1235,8 +1151,6 @@ def test_build_records_quant_label_resolution_and_override():
 
 
 def test_build_records_backend_never_promotes_to_quant_label():
-    # P2-1: ``backend`` alone must NEVER become ``quant_label``; without an
-    # explicit ``quant`` metadata value the field stays omitted (Go omitempty).
     llama = build_calibration_records(
         [_record_row("reasoning", 1, 1, backend="llamacpp", think=None)]
     )
@@ -1253,9 +1167,6 @@ def test_build_records_backend_never_promotes_to_quant_label():
     )
     assert all("quant_label" not in r for r in meta_backend)
     assert validate_calibration_records(llama) == []
-    # ``group_key`` still pools by backend (manifest v5 grouping untouched), so
-    # backend-only and no-quant rows of one model stay separate groups while
-    # both export without any quant label.
     separated = build_calibration_records(
         [
             _record_row("reasoning", 1, 1, backend="llamacpp"),
@@ -1265,7 +1176,6 @@ def test_build_records_backend_never_promotes_to_quant_label():
     by_suite = {(r["suite"]): r for r in separated}
     assert "quant_label" not in by_suite["fizbench/reasoning:think-off"]
     assert "quant_label" not in by_suite["fizbench/math:think-off"]
-    # An explicit --quant-label override still applies on top of backend-only rows.
     forced = build_calibration_records(
         [_record_row("reasoning", 1, 1, backend="llamacpp")], quant_label="cuda-fp16"
     )
@@ -1280,8 +1190,6 @@ def test_build_records_rejects_blank_and_mixed_quant_overrides():
 
 
 def test_build_records_rejects_slot_collisions_with_guidance():
-    # P2-2: distinct groups collapsing onto one (model_id, suite, quant_label)
-    # slot must raise instead of shipping records fizeau would dedup away.
     style_clash = [
         _record_row("reasoning", 1, 1, think=True, style="qwen"),
         _record_row("reasoning", 1, 1, think=True, style="chatml"),
@@ -1292,14 +1200,12 @@ def test_build_records_rejects_slot_collisions_with_guidance():
     assert "(model_id, suite, quant_label)" in message
     assert "--thinking-mode" in message and "--quant" in message
     assert "--quant-label" in message
-    # Global --quant-label override collapsing differing backends/quants.
     quant_clash = [
         _record_row("reasoning", 1, 1, quant="q4", backend="llamacpp"),
         _record_row("reasoning", 1, 1, quant="q8", backend="vllm"),
     ]
     with pytest.raises(ValueError, match="collapse"):
         build_calibration_records(quant_clash, quant_label="mixed")
-    # Unknown think mode with differing styles shares one unsuffixed suite.
     unknown_clash = [
         _record_row("reasoning", 1, 1, think=None, style="a"),
         _record_row("reasoning", 1, 1, think=None, style="b"),
@@ -1310,17 +1216,13 @@ def test_build_records_rejects_slot_collisions_with_guidance():
 
 def test_build_records_speed_measured_vs_omitted():
     measured = [
-        _record_row(
-            "reasoning", 1, 1, decode_ms=500.0, completion_tokens=100
-        ),  # 100 / 0.5 s = 200 tok/s (decode-only)
-        _record_row("code-exec", 1, 1, wall_seconds=2.0, completion_tokens=50),  # 25 tok/s (wall)
+        _record_row("reasoning", 1, 1, decode_ms=500.0, completion_tokens=100),
+        _record_row("code-exec", 1, 1, wall_seconds=2.0, completion_tokens=50),
     ]
     records = build_calibration_records(measured)
     by_suite = {r["suite"]: r for r in records}
     assert by_suite["fizbench/reasoning:think-off"]["speed_tokens_per_sec"] == 200.0
     assert by_suite["fizbench/coding:think-off"]["speed_tokens_per_sec"] == 25.0
-    # P3: the composite mixes decode-only and wall-clock provenance, so it must
-    # omit speed_tokens_per_sec instead of averaging disparate sources.
     assert "speed_tokens_per_sec" not in by_suite["fizbench/composite:think-off"]
     unmeasured = build_calibration_records([_record_row("reasoning", 1, 1)])
     assert all("speed_tokens_per_sec" not in r for r in unmeasured)
@@ -1328,22 +1230,17 @@ def test_build_records_speed_measured_vs_omitted():
 
 
 def test_build_records_speed_single_provenance_weighted():
-    # Consistent decode-only rows: token-weighted sum(tokens)/sum(decode_s),
-    # NOT the arithmetic mean of per-row rates (mean would be 125.0).
     decode_rows = [
-        _record_row("reasoning", 1, 1, decode_ms=500.0, completion_tokens=100),  # 200 tok/s
-        _record_row("math", 1, 1, decode_ms=1000.0, completion_tokens=50),  # 50 tok/s
+        _record_row("reasoning", 1, 1, decode_ms=500.0, completion_tokens=100),
+        _record_row("math", 1, 1, decode_ms=1000.0, completion_tokens=50),
     ]
     recs = {r["suite"]: r for r in build_calibration_records(decode_rows)}
     assert recs["fizbench/reasoning:think-off"]["speed_tokens_per_sec"] == 200.0
     assert recs["fizbench/math:think-off"]["speed_tokens_per_sec"] == 50.0
     assert recs["fizbench/composite:think-off"]["speed_tokens_per_sec"] == 100.0
-    # Consistent wall-clock rows: token-weighted sum(tokens)/sum(wall_s),
-    # NOT the arithmetic mean (mean would be 62.5). ``latency_s``/``wall_ms``
-    # aliases feed the same wall-clock provenance.
     wall_rows = [
-        _record_row("reasoning", 1, 1, wall_seconds=2.0, completion_tokens=50),  # 25 tok/s
-        _record_row("math", 1, 1, wall_seconds=1.0, completion_tokens=100),  # 100 tok/s
+        _record_row("reasoning", 1, 1, wall_seconds=2.0, completion_tokens=50),
+        _record_row("math", 1, 1, wall_seconds=1.0, completion_tokens=100),
     ]
     recs = {r["suite"]: r for r in build_calibration_records(wall_rows)}
     assert recs["fizbench/composite:think-off"]["speed_tokens_per_sec"] == 50.0
@@ -1367,15 +1264,12 @@ def test_build_records_speed_single_provenance_weighted():
     ]
     recs = {r["suite"]: r for r in build_calibration_records(alias_rows)}
     assert recs["fizbench/composite:think-off"]["speed_tokens_per_sec"] == 50.0
-    # Server-reported decode rates only: arithmetic mean when tokens can't weight.
     server_rows = [
         _record_row("reasoning", 1, 1, decode_tokens_per_sec=10.0),
         _record_row("math", 1, 1, decode_tokens_per_sec=20.0),
     ]
     recs = {r["suite"]: r for r in build_calibration_records(server_rows)}
     assert recs["fizbench/composite:think-off"]["speed_tokens_per_sec"] == 15.0
-    # decode_ms rows mixed with server-report-only rows disagree on provenance
-    # granularity -> composite omits speed rather than mixing.
     mixed_decode = [
         _record_row("reasoning", 1, 1, decode_ms=500.0, completion_tokens=100),
         _record_row("math", 1, 1, decode_tokens_per_sec=20.0),
@@ -1387,8 +1281,6 @@ def test_build_records_speed_single_provenance_weighted():
 
 
 def test_build_records_normalize_negative_zero_to_plain_zero():
-    # P3: rounding can produce -0.0; the exporter must normalize it so Go-side
-    # consumers never see a negative zero in quality/speed fields.
     assert repr(_normalize_zero(round(-1e-9, 6))) == "0.0"
     assert math.copysign(1.0, _normalize_zero(-0.0)) > 0
     rows = [
@@ -1412,8 +1304,6 @@ def test_build_records_captured_at_precedence_and_normalization():
     assert all(r["captured_at"] == "2026-01-02T01:04:05Z" for r in explicit)
     with pytest.raises(ValueError):
         build_calibration_records(rows, captured_at="2026-01-02 03:04:05")
-    # Strict grammar (P2-3): lowercase t/z, missing seconds, padded values,
-    # impossible dates, and out-of-range offsets are all rejected unstripped.
     for bad in (
         "2026-01-02t03:04:05z",
         "2026-01-02T03:04",
@@ -1429,7 +1319,6 @@ def test_build_records_captured_at_precedence_and_normalization():
     unstamped = build_calibration_records([_record_row("reasoning", 1, 1, timestamp=None)])
     pattern = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
     assert all(pattern.match(r["captured_at"]) for r in unstamped)
-    # Invalid row timestamps are skipped; valid ones still win over clock-now.
     mixed = build_calibration_records(
         [
             _record_row("reasoning", 1, 1, timestamp="not-a-timestamp"),
@@ -1456,8 +1345,8 @@ def test_validate_calibration_records_accepts_rfc3339_variants():
         "2026-12-15T04:55:20+05:30",
         "2026-12-15T04:55:20-08:00",
         "2026-12-15T04:55:20.5Z",
-        "2026-12-15T04:55:20.123456789Z",  # nanosecond precision allowed
-        "2024-02-29T23:59:59+00:00",  # leap day
+        "2026-12-15T04:55:20.123456789Z",
+        "2024-02-29T23:59:59+00:00",
     ]
     records = [
         _valid_record(captured_at=value, suite=f"lab/variant-{idx}")
@@ -1491,7 +1380,6 @@ def test_validate_calibration_records_accepts_rfc3339_variants():
         (lambda r: r.update(captured_at="2026-12-15T04:55:20"), "captured_at"),
         (lambda r: r.update(captured_at="yesterday"), "captured_at"),
         (lambda r: r.update(captured_at="2026-13-40T00:00:00Z"), "captured_at"),
-        # Strict Go time.RFC3339 grammar (P2-3): no strip/pad/alternate formats.
         (lambda r: r.update(captured_at="2026-12-15 04:55:20Z"), "captured_at"),
         (lambda r: r.update(captured_at="2026-12-15t04:55:20z"), "captured_at"),
         (lambda r: r.update(captured_at="2026-12-15T04:55Z"), "captured_at"),
@@ -1521,9 +1409,6 @@ def test_validate_calibration_records_rejects_duplicates_and_shapes():
     record = _valid_record()
     errors = validate_calibration_records([record, dict(record)])
     assert any("exact duplicate record" in err for err in errors)
-    # P2-2: ApplyCalibration dedups per model by (suite, quant_label); a second
-    # entry sharing that slot — even with a different captured_at — collides and
-    # must be rejected instead of silently overwriting.
     stale = validate_calibration_records(
         [record, _valid_record(captured_at="2026-12-16T04:55:20Z")]
     )
@@ -1531,7 +1416,6 @@ def test_validate_calibration_records_rejects_duplicates_and_shapes():
         "colliding entry shares the same (model_id, suite, quant_label) slot" for err in stale
     ), stale
     assert any("ApplyCalibration" in err for err in stale)
-    # Different suite or quant label is a different slot and stays valid.
     assert validate_calibration_records([record, _valid_record(suite="lab/math")]) == []
     assert (
         validate_calibration_records(
@@ -1558,7 +1442,7 @@ def test_record_formatters_round_trip_and_reject_nan():
 
 
 def _write_envelope(tmp_path, name: str, rows) -> str:
-    """Write a CONTRACT-003 §2 envelope so load_rows exercises the dict path."""
+    # CONTRACT-003
     envelope = {
         "schema_version": "result-schema/v1",
         "run_id": f"{name}-run",
@@ -1606,7 +1490,6 @@ def test_cli_records_out_json_alongside_out_leaves_manifest_intact(tmp_path):
         str(rec_json),
     )
     assert proc.returncode == 0, proc.stderr
-    # Existing --out manifest output stays byte-identical with --records-out set.
     assert paired.read_bytes() == plain.read_bytes()
     records = json.loads(rec_json.read_text())
     assert validate_calibration_records(records) == []
@@ -1665,15 +1548,15 @@ def test_cli_records_only_without_output_or_catalog_version(tmp_path):
     "bad_timestamp",
     [
         "2026-12-15",
-        "2026-12-15T04:55:20",  # no zone
-        "2026-12-15 04:55:20Z",  # space separator
-        "2026-12-15t04:55:20z",  # lowercase
-        "2026-12-15T04:55Z",  # seconds required
-        " 2026-12-15T04:55:20Z",  # no strip
-        "2026-12-15T04:55:20.1234567890Z",  # >9 fraction digits
-        "2026-02-30T04:55:20Z",  # impossible calendar date
-        "2026-12-15T25:00:00Z",  # hour out of range
-        "2026-12-15T04:55:20+24:00",  # offset out of range
+        "2026-12-15T04:55:20",
+        "2026-12-15 04:55:20Z",
+        "2026-12-15t04:55:20z",
+        "2026-12-15T04:55Z",
+        " 2026-12-15T04:55:20Z",
+        "2026-12-15T04:55:20.1234567890Z",
+        "2026-02-30T04:55:20Z",
+        "2026-12-15T25:00:00Z",
+        "2026-12-15T04:55:20+24:00",
     ],
 )
 def test_cli_records_invalid_captured_at_exits_2(tmp_path, bad_timestamp):
@@ -1706,9 +1589,6 @@ def test_cli_records_invalid_suite_prefix_exits_2(tmp_path, bad_prefix):
 
 
 def test_cli_records_slot_collision_rows_exit_2_with_guidance(tmp_path):
-    # Distinct groups for one model can never reach the record writer without
-    # narrowing: the ambiguity guard exits 2 first, and even a filtered single
-    # variant must not silently overwrite sibling slots downstream.
     rows = [
         _record_row("reasoning", 1, 1, think=True, style="qwen"),
         _record_row("reasoning", 1, 1, think=True, style="chatml"),
@@ -1722,8 +1602,6 @@ def test_cli_records_slot_collision_rows_exit_2_with_guidance(tmp_path):
 
 
 def test_cli_records_global_quant_label_collapsing_groups_exit_2(tmp_path):
-    # Rows carrying distinct measured quants behind one global override would
-    # collapse onto one slot; narrowing via --quant fixes it.
     rows = [
         _record_row("reasoning", 1, 1, quant="q4", backend="llamacpp"),
         _record_row("math", 1, 1, quant="q8", backend="vllm"),
@@ -1759,24 +1637,17 @@ def test_cli_still_requires_output_or_records_out(tmp_path):
 @pytest.mark.parametrize(
     "bad_timestamp",
     [
-        "2026-01-01T00:00:00Z\n",  # trailing newline ($ would have accepted it)
-        "\u0662\u0660\u0662\u0666-01-01T00:00:00Z",  # non-ASCII Arabic-Indic digits (\d matched them)
+        "2026-01-01T00:00:00Z\n",
+        "\u0662\u0660\u0662\u0666-01-01T00:00:00Z",
     ],
     ids=["trailing-newline", "unicode-decimal-digits"],
 )
 def test_strict_rfc3339_rejects_trailing_newline_and_unicode_digits(bad_timestamp, tmp_path):
-    """Item 152 R2: Go ``time.Parse(time.RFC3339, ...)`` rejects trailing
-    newlines and non-ASCII decimal digits, so the strict grammar must too:
-    ASCII-only ``[0-9]`` with ``re.ASCII``, ``\\A...\\Z`` anchors, and
-    ``fullmatch`` instead of the lenient ``^...$`` + ``\\d`` pattern."""
-    # validate_calibration_records rejects the captured_at value.
     errors = validate_calibration_records([_valid_record(captured_at=bad_timestamp)])
     assert errors and any("captured_at" in err for err in errors), errors
-    # build_calibration_records rejects an explicit captured_at override.
     rows = [_record_row("reasoning", 1, 1, timestamp="2026-12-15T04:55:20Z")]
     with pytest.raises(ValueError):
         build_calibration_records(rows, captured_at=bad_timestamp)
-    # CLI --captured-at exits 2 without writing output.
     inp = _write_envelope(tmp_path, "rows.json", [_record_row("reasoning", 1, 1)])
     out = tmp_path / "records.json"
     proc = _run_cli("--input", inp, "--records-out", str(out), "--captured-at", bad_timestamp)
@@ -1786,7 +1657,6 @@ def test_strict_rfc3339_rejects_trailing_newline_and_unicode_digits(bad_timestam
 
 
 def test_gsm8k_rows_count_toward_the_math_axis():
-    """The gsm8k area is the ``math`` core axis; it must not be silently dropped."""
     assert normalize_area("gsm8k") == "math"
     rows = [
         {"model": "m", "area": "gsm8k", "think": True, "score": {"passed": 9, "total": 10}},

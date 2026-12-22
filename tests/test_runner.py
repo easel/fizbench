@@ -1,18 +1,3 @@
-"""Runner + CLI-helper tests with mocked urllib.
-
-Unit-level coverage of the wire path:
-  * `run_case` body shape — sampling fields omitted by default,
-    `chat_template_kwargs` / `thinking` / `reasoning_effort` shipped
-    on every request, `extra_body` merge.
-  * Error handling — network failures return a `row.error` instead of
-    raising; the wall_seconds field is still populated.
-  * `resolve_model` — single model → returned; zero/N models → None.
-  * `build_prompt` — branches per case kind.
-
-No live server. Uses `unittest.mock.patch` on `urllib.request.urlopen`
-so the tests run instantly and don't need a fixture HTTP server.
-"""
-
 from __future__ import annotations
 
 import io
@@ -24,13 +9,8 @@ import pytest
 from fizbench.cli import resolve_model
 from fizbench.runner import DEFAULT_SYSTEM_PROMPT, build_prompt, run_case
 
-# ────────────────────────────────────────────────────────────────────
-# Helpers
-# ────────────────────────────────────────────────────────────────────
-
 
 def _mock_urlopen(response_body: dict, status: int = 200):
-    """Return a context-manager mock that yields a fake `resp` object."""
     resp = MagicMock()
     resp.read.return_value = json.dumps(response_body).encode()
     resp.status = status
@@ -42,7 +22,6 @@ def _mock_urlopen(response_body: dict, status: int = 200):
 
 
 def _chat_response(content: str = "ok", usage: dict | None = None) -> dict:
-    """A minimal OpenAI-shape chat-completions response."""
     return {
         "choices": [
             {
@@ -52,11 +31,6 @@ def _chat_response(content: str = "ok", usage: dict | None = None) -> dict:
         ],
         "usage": usage or {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
     }
-
-
-# ────────────────────────────────────────────────────────────────────
-# build_prompt — case-kind dispatch
-# ────────────────────────────────────────────────────────────────────
 
 
 def test_build_prompt_choice_question():
@@ -104,13 +78,7 @@ def test_build_prompt_longctx_passes_prompt_through():
     assert build_prompt(case) == "...haystack..."
 
 
-# ────────────────────────────────────────────────────────────────────
-# run_case — body shape
-# ────────────────────────────────────────────────────────────────────
-
-
 def _capture_body(case, **kwargs) -> dict:
-    """Run a case against a mocked urlopen; return the sent body dict."""
     sent: dict = {}
 
     def fake_urlopen(req, timeout=None):
@@ -125,7 +93,6 @@ def _capture_body(case, **kwargs) -> dict:
 
 
 def test_run_case_omits_sampling_fields_by_default():
-    """Default behavior: don't override server's card-defined sampling."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     sent = _capture_body(case)
     assert "temperature" not in sent["body"]
@@ -142,14 +109,12 @@ def test_run_case_ships_sampling_when_explicit():
 
 
 def test_run_case_top_k_zero_is_omitted():
-    """top_k=0 means 'disabled' for some servers; omit so server defaults apply."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     sent = _capture_body(case, top_k=0)
     assert "top_k" not in sent["body"]
 
 
 def test_run_case_ships_extended_sampling_when_explicit():
-    """min_p / presence_penalty / repetition_penalty ride when not None."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     sent = _capture_body(
         case,
@@ -163,7 +128,6 @@ def test_run_case_ships_extended_sampling_when_explicit():
 
 
 def test_run_case_extended_sampling_omitted_by_default():
-    """Unset extended sampling fields are omitted from the body."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     sent = _capture_body(case)
     assert "min_p" not in sent["body"]
@@ -172,7 +136,6 @@ def test_run_case_extended_sampling_omitted_by_default():
 
 
 def test_run_case_stamps_sampling_provenance_on_row():
-    """sampling_source + the actual sampling dict echo onto the returned row."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     with patch("urllib.request.urlopen", return_value=_mock_urlopen(_chat_response())):
         row = run_case(
@@ -195,7 +158,6 @@ def test_run_case_stamps_sampling_provenance_on_row():
 
 
 def test_run_case_thinking_style_qwen():
-    """qwen style sends ONLY chat_template_kwargs."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     sent = _capture_body(case, think=False, thinking_style="qwen")
     assert sent["body"]["chat_template_kwargs"] == {"enable_thinking": False}
@@ -209,7 +171,6 @@ def test_run_case_thinking_style_qwen():
 
 
 def test_run_case_thinking_style_openai():
-    """openai style sends ONLY reasoning_effort."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     for effort in ("low", "medium", "high"):
         sent = _capture_body(case, think=True, thinking_style="openai", reasoning_effort=effort)
@@ -223,14 +184,12 @@ def test_run_case_thinking_style_openai():
 
 
 def test_run_case_default_reasoning_effort_is_high():
-    """Unset effort in openai style defaults to 'high'."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     sent = _capture_body(case, think=True, thinking_style="openai")
     assert sent["body"]["reasoning_effort"] == "high"
 
 
 def test_run_case_thinking_style_anthropic_and_budget_tokens():
-    """anthropic style sends ONLY thinking (plus budget_tokens in think mode)."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     sent = _capture_body(case, think=True, thinking_style="anthropic", thinking_budget_tokens=1024)
     assert sent["body"]["thinking"] == {"type": "enabled", "budget_tokens": 1024}
@@ -239,7 +198,6 @@ def test_run_case_thinking_style_anthropic_and_budget_tokens():
 
 
 def test_run_case_thinking_budget_tokens_noop_in_nothink():
-    """budget_tokens is a no-op in nothink — the disabled block is untouched."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     sent = _capture_body(case, think=False, thinking_style="anthropic", thinking_budget_tokens=1024)
     assert sent["body"]["thinking"] == {"type": "disabled"}
@@ -247,7 +205,6 @@ def test_run_case_thinking_budget_tokens_noop_in_nothink():
 
 
 def test_run_case_thinking_budget_tokens_unset_omitted():
-    """Unset budget in anthropic style → no budget_tokens field."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     sent = _capture_body(case, think=True, thinking_style="anthropic")
     assert sent["body"]["thinking"] == {"type": "enabled"}
@@ -255,7 +212,6 @@ def test_run_case_thinking_budget_tokens_unset_omitted():
 
 
 def test_run_case_thinking_style_off_omits_all_thinking_fields():
-    """off style sends NONE of chat_template_kwargs, thinking, or reasoning_effort."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     for think in (False, True):
         sent = _capture_body(case, think=think, thinking_style="off")
@@ -265,7 +221,6 @@ def test_run_case_thinking_style_off_omits_all_thinking_fields():
 
 
 def test_run_case_thinking_style_auto_selects_per_provider():
-    """Auto style picks OpenAI for o3, Anthropic for Claude and Qwen for localhost."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
 
     def _capture_for(url: str, model: str, **kw) -> dict:
@@ -338,12 +293,6 @@ def test_run_case_auto_only_sends_reasoning_effort_to_openai_reasoning_models(
 
 
 def test_run_case_card_tokens_win_over_family_map():
-    """A card's thinking_control tokens drive injection over the family map.
-
-    The card carries a distinctive token (``/deep_think``) that the
-    hardcoded FAMILY_TOKENS map would never produce for a qwen id — so
-    seeing it on the wire proves the card path won.
-    """
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     card = {
         "name": "Qwen3.6 (custom)",
@@ -364,7 +313,6 @@ def test_run_case_card_tokens_win_over_family_map():
 
 
 def test_run_case_card_provenance_stamped_on_row():
-    """card_source / card_stem are echoed verbatim onto the returned row."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     row: dict = {}
 
@@ -419,7 +367,6 @@ def test_run_case_extra_body_merged():
 def test_run_case_auth_header_attached():
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     sent = _capture_body(case, auth_header="Bearer sk-test")
-    # urllib normalizes header keys to title-case
     auth = sent["headers"].get("Authorization") or sent["headers"].get("authorization")
     assert auth == "Bearer sk-test"
 
@@ -430,14 +377,7 @@ def test_run_case_hits_v1_chat_completions_endpoint():
     assert sent["url"].endswith("/v1/chat/completions")
 
 
-# ────────────────────────────────────────────────────────────────────
-# run_case — response shape + error handling
-# ────────────────────────────────────────────────────────────────────
-
-
 def test_run_case_normalizes_response_into_row():
-    # Non-streaming path: caller opts out, single-shot POST returns a full
-    # OpenAI response dict. Streaming has its own coverage below.
     case = {"id": "x", "source": "test", "kind": "integer", "question": "1+1?"}
     with patch("urllib.request.urlopen", return_value=_mock_urlopen(_chat_response(content="2"))):
         row = run_case(url="http://localhost:8080", case=case, stream=False)
@@ -449,7 +389,6 @@ def test_run_case_normalizes_response_into_row():
     assert row["completion_tokens"] == 5
     assert row["http_status"] == 200
     assert row["wall_seconds"] is not None
-    # Non-streaming rows still carry the new schema fields with None / False.
     assert row["ttft_seconds"] is None
     assert row["streaming"] is False
 
@@ -472,27 +411,14 @@ def test_run_case_surfaces_timings_when_server_emits_them():
     assert row["timings"]["decode_tokens_per_sec"] == 109.4
 
 
-# ────────────────────────────────────────────────────────────────────
-# Streaming path — SSE parsing, TTFT capture, schema additions
-# ────────────────────────────────────────────────────────────────────
-
-
 def _mock_sse_response(frames: list[dict | str], status: int = 200):
-    """Return a context-manager mock that yields an iterable of SSE byte lines.
-
-    `frames` is a list of either:
-      * dict → wrapped as `data: <json>\\n\\n` and split into 2 lines
-        (data line + blank terminator)
-      * str  → wrapped as `data: <str>\\n\\n` verbatim (use for [DONE]
-        or malformed payloads)
-    """
     lines: list[bytes] = []
     for frame in frames:
         if isinstance(frame, dict):
             lines.append(("data: " + json.dumps(frame) + "\n").encode())
         else:
             lines.append(("data: " + frame + "\n").encode())
-        lines.append(b"\n")  # blank line = frame terminator
+        lines.append(b"\n")
 
     resp = MagicMock()
     resp.__iter__ = lambda self: iter(lines)
@@ -505,24 +431,15 @@ def _mock_sse_response(frames: list[dict | str], status: int = 200):
 
 
 def test_run_case_streaming_captures_ttft_and_concatenates_content():
-    """A streamed response with 3 content deltas should:
-    * stamp ttft on the first delta with non-empty content
-    * concatenate all deltas into row["content"]
-    * pick up usage from the final chunk
-    * mark streaming=True
-    """
     case = {"id": "x", "source": "test", "kind": "integer", "question": "1+1?"}
     frames = [
-        # Role-only opener — must NOT stamp ttft (no real text yet).
         {
             "model": "mock",
             "choices": [{"delta": {"role": "assistant"}, "finish_reason": None}],
         },
-        # First text delta — ttft stamps here.
         {"model": "mock", "choices": [{"delta": {"content": "The "}, "finish_reason": None}]},
         {"model": "mock", "choices": [{"delta": {"content": "answer is "}, "finish_reason": None}]},
         {"model": "mock", "choices": [{"delta": {"content": "42."}, "finish_reason": "stop"}]},
-        # Usage-only final chunk (OpenAI shape with include_usage=true).
         {
             "model": "mock",
             "choices": [],
@@ -546,14 +463,12 @@ def test_run_case_streaming_captures_ttft_and_concatenates_content():
     assert row["prompt_tokens"] == 12
     assert row["completion_tokens"] == 7
     assert row["timings"]["decode_tokens_per_sec"] == 58.3
-    # TTFT must be set (non-None) and bounded — wall_seconds is an upper bound.
     assert isinstance(row["ttft_seconds"], float)
     assert row["ttft_seconds"] >= 0
     assert row["ttft_seconds"] <= row["wall_seconds"] + 0.01
 
 
 def test_run_case_streaming_request_sets_stream_true_and_include_usage():
-    """The wire body must carry stream=true and stream_options.include_usage."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     sent: dict = {}
 
@@ -571,24 +486,18 @@ def test_run_case_streaming_request_sets_stream_true_and_include_usage():
         run_case(url="http://localhost:8080", case=case, stream=True)
     assert sent["body"]["stream"] is True
     assert sent["body"]["stream_options"] == {"include_usage": True}
-    # Accept: text/event-stream is what gateways inspect for SSE routing.
     accept = sent["headers"].get("Accept") or sent["headers"].get("accept")
     assert accept == "text/event-stream"
 
 
 def test_run_case_streaming_captures_reasoning_content_for_ttft():
-    """A reasoning-content delta (no visible content yet) should still
-    stamp TTFT — that's "first useful token" from the user's POV."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     frames = [
-        # Role-only opener.
         {"model": "m", "choices": [{"delta": {"role": "assistant"}, "finish_reason": None}]},
-        # Reasoning-only chunk — TTFT must stamp here.
         {
             "model": "m",
             "choices": [{"delta": {"reasoning_content": "thinking..."}, "finish_reason": None}],
         },
-        # Visible content arrives later.
         {"model": "m", "choices": [{"delta": {"content": "2"}, "finish_reason": "stop"}]},
         "[DONE]",
     ]
@@ -600,7 +509,6 @@ def test_run_case_streaming_captures_reasoning_content_for_ttft():
 
 
 def test_run_case_defaults_to_non_streaming():
-    """Default run_case preserves non-streaming POST behavior."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     sent = _capture_body(case)
     assert sent["body"]["stream"] is False
@@ -608,7 +516,6 @@ def test_run_case_defaults_to_non_streaming():
 
 
 def test_run_case_streaming_computes_prefill_and_decode_when_server_timings_absent():
-    """When server timings are absent, streaming derives prefill_ms & decode_ms from TTFT."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     frames = [
         {"model": "m", "choices": [{"delta": {"content": "42"}, "finish_reason": "stop"}]},
@@ -634,7 +541,6 @@ def test_run_case_streaming_computes_prefill_and_decode_when_server_timings_abse
 
 
 def test_run_case_captures_cached_read_and_reasoning_tokens_from_multiple_server_shapes():
-    """Non-streaming & streaming capture OpenAI details, Anthropic, and local server fields."""
     case = {"id": "x", "kind": "integer", "question": "1+1?"}
     resp_openai = _chat_response(
         usage={
@@ -683,12 +589,10 @@ def test_run_case_stream_false_omits_include_usage_and_uses_application_json():
     assert sent["body"]["stream"] is False
     assert "stream_options" not in sent["body"]
     accept = sent["headers"].get("Accept") or sent["headers"].get("accept")
-    # Non-streaming runs don't override Accept — urllib defaults to */*.
     assert accept != "text/event-stream"
 
 
 def test_run_case_returns_error_row_on_network_failure():
-    """Network failures must NOT raise — they return an error row."""
     case = {"id": "x", "source": "test", "kind": "integer", "question": "1+1?"}
     with patch(
         "urllib.request.urlopen",
@@ -709,11 +613,6 @@ def test_run_case_returns_error_row_on_timeout():
     assert "TimeoutError" in (row["error"] or "")
 
 
-# ────────────────────────────────────────────────────────────────────
-# resolve_model — /v1/models autopick
-# ────────────────────────────────────────────────────────────────────
-
-
 def test_resolve_model_picks_single_model():
     payload = {"data": [{"id": "qwen3.6", "object": "model"}], "object": "list"}
     with patch("urllib.request.urlopen", return_value=_mock_urlopen(payload)):
@@ -721,15 +620,12 @@ def test_resolve_model_picks_single_model():
 
 
 def test_resolve_model_first_for_short_list():
-    """Servers exposing a small list (<5) auto-resolve to the first model.
-    The caller surfaces the full list so the choice is visible."""
     payload = {"data": [{"id": "a"}, {"id": "b"}], "object": "list"}
     with patch("urllib.request.urlopen", return_value=_mock_urlopen(payload)):
         assert resolve_model("http://localhost:8080") == "a"
 
 
 def test_resolve_model_returns_none_for_long_list():
-    """Gateways exposing 5+ models do NOT auto-resolve — explicit --model required."""
     payload = {"data": [{"id": f"m{i}"} for i in range(6)], "object": "list"}
     with patch("urllib.request.urlopen", return_value=_mock_urlopen(payload)):
         assert resolve_model("http://localhost:8080") is None
@@ -743,7 +639,6 @@ def test_resolve_model_returns_none_for_zero():
 
 
 def test_resolve_model_returns_none_when_endpoint_missing():
-    """Servers that don't speak OpenAI /v1/models → None, no exception."""
     import urllib.error
 
     with patch(
@@ -759,7 +654,6 @@ def test_resolve_model_returns_none_on_connection_error():
 
 
 def test_resolve_model_returns_none_for_invalid_json():
-    """Server returns 200 but not JSON → None, no exception."""
     resp = MagicMock()
     resp.read.return_value = b"<html>not json</html>"
     resp.status = 200
@@ -784,7 +678,6 @@ def test_resolve_model_attaches_auth_header_when_provided():
 
 
 def test_extract_token_details_preserves_explicit_zero_reasoning_tokens():
-    """P2-1: Explicit 0 in a higher-priority reasoning field is never overwritten by fallback."""
     from fizbench.runner import extract_token_details
 
     cached, reasoning = extract_token_details(
