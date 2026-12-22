@@ -1,23 +1,3 @@
-"""Tests for the canonical schema, normalizer, and ``fizbench regrade`` CLI.
-
-Each test is the smallest fixture that exercises one specific contract
-the user has been bitten by:
-
-* legacy id/output/ok rows must normalize cleanly into the canonical
-  case_id/content/graded shape (no silent field drops);
-* current 0.2.7 case_id/content rows must normalize without
-  reinterpretation (a roundtrip is a fixed point);
-* pass_rate unit auto-detection: 0.576 stays 0.576, 77.17 becomes 0.7717;
-* a re-grade at the same GRADER_VERSION reproduces the source rates
-  exactly (Δ = 0pp);
-* bumping GRADER_VERSION flags the rows as belonging to a different
-  comparison group;
-* mixed grader_versions in a single regrade markdown surface the
-  mismatch banner, not a fake-comparable row;
-* semantic_hint=True alongside strict_pass=False does NOT inflate the
-  headline strict_pass_rate.
-"""
-
 from __future__ import annotations
 
 import json
@@ -33,7 +13,6 @@ from fizbench.schema import CanonicalResult
 
 
 def _fake_choice_row_legacy(*, case_id: str, output: str, ok: bool) -> dict[str, Any]:
-    """Build a row in the pre-0.2.5 result.json shape."""
     return {
         "id": case_id,
         "source": "GPQA Diamond",
@@ -58,7 +37,6 @@ def _fake_choice_row_legacy(*, case_id: str, output: str, ok: bool) -> dict[str,
 
 
 def _fake_choice_row_current(*, case_id: str, content: str, passed: bool) -> dict[str, Any]:
-    """Build a row in the 0.2.5+ result.json shape."""
     return {
         "case_id": case_id,
         "source": "GPQA Diamond",
@@ -82,40 +60,22 @@ def _fake_choice_row_current(*, case_id: str, content: str, passed: bool) -> dic
 
 
 def _real_ds4_case_id(kind: str = "choice") -> str:
-    """Pick a known ds4 case id of the requested kind from the fixture.
-
-    Used so re-grade can find the case in DS4_EVAL_CASES by id. Tests
-    don't need to fabricate matching content; they just need a row that
-    references a real case so grade_case has something to compare to.
-    """
     for c in ds4_eval.DS4_EVAL_CASES:
         if c.get("kind") == kind:
             return str(c["id"])
     raise RuntimeError(f"no ds4 case of kind={kind!r} in fixture")
 
 
-# ──────────────────────────────────────────────────────────────────────
-# Schema
-# ──────────────────────────────────────────────────────────────────────
-
-
 def test_schema_version_is_pinned():
-    """SCHEMA_VERSION is an int and surfaces in CanonicalResult defaults.
-
-    Bumping the constant must show up in default-constructed results so
-    a downstream consumer can refuse a newer-than-known schema.
-    """
     assert isinstance(schema.SCHEMA_VERSION, int)
     assert CanonicalResult().schema_version == schema.SCHEMA_VERSION
 
 
 def test_schema_version_is_v2_or_higher():
-    """The host-block landed in v2 — the floor moved off v1."""
     assert schema.SCHEMA_VERSION >= 2
 
 
 def test_host_info_dataclass_defaults():
-    """``HostInfo()`` defaults: every field optional, ``gpus`` is an empty list."""
     from fizbench.schema import GpuInfo, HostInfo
 
     h = HostInfo()
@@ -133,7 +93,6 @@ def test_host_info_dataclass_defaults():
     assert h.source is None
     assert h.collector is None
     assert h.collected_at is None
-    # GpuInfo defaults mirror.
     g = GpuInfo()
     assert g.index is None
     assert g.name is None
@@ -141,7 +100,6 @@ def test_host_info_dataclass_defaults():
 
 
 def test_canonical_result_with_host_none_loads_cleanly():
-    """A pre-v2 dict (no host field) and an explicit host=None both load."""
     canon = schema.from_dict({"area": "ds4-eval", "rows": []})
     assert canon.host is None
     canon2 = schema.from_dict({"area": "ds4-eval", "host": None, "rows": []})
@@ -149,11 +107,6 @@ def test_canonical_result_with_host_none_loads_cleanly():
 
 
 def test_each_area_module_exports_grader_version():
-    """Every area the regrade CLI knows about must declare GRADER_VERSION.
-
-    Adding a new area without bumping/declaring this constant breaks the
-    comparability guard rail.
-    """
     from fizbench.areas import (
         agent,
         agent_recorded,
@@ -179,18 +132,7 @@ def test_each_area_module_exports_grader_version():
         assert isinstance(getattr(mod, "GRADER_VERSION", None), int)
 
 
-# ──────────────────────────────────────────────────────────────────────
-# Normalizer
-# ──────────────────────────────────────────────────────────────────────
-
-
 def test_legacy_schema_normalizes():
-    """Legacy id/output/ok/graded_pass rows fold into CanonicalRow.
-
-    Specifically: case_id is picked up from `id`, content from `output`,
-    wall_seconds from `wall_s`, reasoning_tokens from `thinking_tokens`,
-    and graded.strict_pass survives from strict_pass.
-    """
     raw = {
         "area": "ds4-eval",
         "suite": "ds4-eval",
@@ -217,17 +159,11 @@ def test_legacy_schema_normalizes():
 
 
 def test_current_schema_normalizes():
-    """0.2.7 case_id/content/graded rows pass through to CanonicalRow.
-
-    No remapping should happen — the canonical shape IS the current
-    shape, modulo the rates being recomputed straight from the rows
-    rather than read from the writer's aggregates.
-    """
     raw = {
         "area": "ds4-eval",
         "lucebench_version": "0.2.7",
         "think": True,
-        "pass_rate": 50.0,  # percent in current shape
+        "pass_rate": 50.0,
         "rows": [
             _fake_choice_row_current(case_id="X", content="Answer: B", passed=True),
             _fake_choice_row_current(case_id="Y", content="Answer: A", passed=False),
@@ -239,13 +175,11 @@ def test_current_schema_normalizes():
     assert canon.rows[0].case_id == "X"
     assert canon.rows[0].content == "Answer: B"
     assert canon.strict_pass_rate == pytest.approx(0.5)
-    # The unit-detection heuristic tags the normalisation in metrics.
     assert canon.metrics["pass_rate_unit"] == "normalized_from_legacy_percent"
     assert canon.metrics["declared_strict_pass_rate"] == pytest.approx(0.5)
 
 
 def test_pass_rate_unit_detection():
-    """Range-based heuristic: ≤1 → fraction; (1,100] → percent → /100."""
     assert _normalize_pass_rate(0.5761) == (pytest.approx(0.5761), "fraction")
     assert _normalize_pass_rate(0.0) == (0.0, "fraction")
     assert _normalize_pass_rate(1.0) == (1.0, "fraction")
@@ -254,17 +188,10 @@ def test_pass_rate_unit_detection():
     assert tag == "normalized_from_legacy_percent"
     assert _normalize_pass_rate(None) == (0.0, "missing")
     assert _normalize_pass_rate(-1) == (0.0, "missing")
-    # > 100 is almost certainly a bug; we clamp at 1.0 and tag it.
     assert _normalize_pass_rate(150.0)[1] == "clamped"
 
 
 def test_normalizer_drops_dead_semantic_pass_rate():
-    """Top-level semantic_passed / semantic_pass_rate must not survive load.
-
-    Legacy files carry these but they're always 0.0 — leaving them in
-    has burned the user multiple times. A REAL judge under
-    metrics["semantic_judge"][judge_id] is preserved.
-    """
     raw = {
         "area": "ds4-eval",
         "rows": [_fake_choice_row_legacy(case_id="A", output="Answer: B", ok=True)],
@@ -275,7 +202,6 @@ def test_normalizer_drops_dead_semantic_pass_rate():
     assert "semantic_pass_rate" not in canon.metrics
     assert "semantic_passed" not in canon.metrics
 
-    # Now with a real judge wired in: keep it.
     raw_with_judge = {
         "area": "ds4-eval",
         "rows": [_fake_choice_row_legacy(case_id="A", output="Answer: B", ok=True)],
@@ -287,12 +213,6 @@ def test_normalizer_drops_dead_semantic_pass_rate():
 
 
 def test_thinking_control_inferred_from_rows_when_no_flag():
-    """nothink + any row with reasoning_tokens>0 → honored=False.
-
-    Compliant rows (reasoning_tokens=0) do NOT count as contradicting;
-    only rows that actually spent reasoning budget while the run was in
-    nothink mode do.
-    """
     raw = {
         "area": "ds4-eval",
         "think": False,
@@ -314,7 +234,6 @@ def test_thinking_control_inferred_from_rows_when_no_flag():
 
 
 def test_normalize_picks_up_explicit_host_block():
-    """A result file with a top-level ``host`` block surfaces it on CanonicalResult."""
     raw = {
         "area": "ds4-eval",
         "host": {
@@ -343,7 +262,6 @@ def test_normalize_picks_up_explicit_host_block():
 
 
 def test_normalize_historical_result_gets_unknown_host():
-    """Pre-v2 result files (no ``host`` block) load with ``HostInfo(source="unknown")``."""
     raw = {
         "area": "ds4-eval",
         "rows": [_fake_choice_row_legacy(case_id="A", output="Answer: B", ok=True)],
@@ -356,7 +274,6 @@ def test_normalize_historical_result_gets_unknown_host():
 
 
 def test_normalize_extracts_host_from_props_helper():
-    """``extract_host_from_props`` lifts ``/props.host`` into a HostInfo."""
     from fizbench.normalize import extract_host_from_props
 
     props = {
@@ -375,22 +292,14 @@ def test_normalize_extracts_host_from_props_helper():
     assert h.wsl_version == "wsl2"
     assert h.nvidia_ctk_version == "1.16.2"
     assert h.gpus[0].vram_gb == 24
-    # Source is relabeled to "props" — the upstream "lucebox.sh" label
-    # describes how the SERVER obtained the data and lives in collector.
     assert h.source == "props"
     assert h.collector == "lucebox.sh"
-    # None / missing host → None.
     assert extract_host_from_props(None) is None
     assert extract_host_from_props({}) is None
     assert extract_host_from_props({"host": None}) is None
 
 
 def test_semantic_hint_does_not_contribute_to_strict_pass():
-    """A semantic_hint=True row with strict_pass=False stays a fail.
-
-    Defensive against any future refactor that conflates the diagnostic
-    hint into the headline strict_pass_rate.
-    """
     raw = {
         "area": "ds4-eval",
         "rows": [
@@ -412,17 +321,8 @@ def test_semantic_hint_does_not_contribute_to_strict_pass():
     assert canon.semantic_hint_rate == 1.0
 
 
-# ──────────────────────────────────────────────────────────────────────
-# Regrade
-# ──────────────────────────────────────────────────────────────────────
-
-
 def test_regrade_matches_when_grader_version_same(monkeypatch):
-    """Re-grading a synthetic ds4-eval row at the same GRADER_VERSION
-    reproduces the headline rate exactly (Δ = 0pp).
-    """
     case_id = _real_ds4_case_id("choice")
-    # Pick the actual canonical answer so the row is a strict pass.
     case = next(c for c in ds4_eval.DS4_EVAL_CASES if c["id"] == case_id)
     expected = case["answer"]
     raw = {
@@ -455,14 +355,6 @@ def test_regrade_matches_when_grader_version_same(monkeypatch):
 
 
 def test_regrade_differs_when_grader_version_bumped(monkeypatch):
-    """A simulated future grader change (different answer) makes the
-    re-grade flag the run as not-comparable to its source.
-
-    We monkeypatch the grader to "always fail" and confirm the re-graded
-    rate flips to 0.0 even when the source rate was 1.0 — i.e. the
-    re-grade actually re-ran the grader rather than trusting the row's
-    cached `graded` block.
-    """
     case_id = _real_ds4_case_id("choice")
     case = next(c for c in ds4_eval.DS4_EVAL_CASES if c["id"] == case_id)
     expected = case["answer"]
@@ -492,9 +384,6 @@ def test_regrade_differs_when_grader_version_bumped(monkeypatch):
     canon = normalize_result(raw)
     assert canon.strict_pass_rate == 1.0
 
-    # Simulate a future grader by patching the area's grade_case and
-    # bumping its GRADER_VERSION. The regrade CLI rebuilds the area map
-    # at import; we have to also patch the cached _AREAS entry.
     from fizbench import regrade as regrade_mod
 
     def always_fail(case, row):
@@ -508,23 +397,17 @@ def test_regrade_differs_when_grader_version_bumped(monkeypatch):
         }
 
     monkeypatch.setattr(ds4_eval, "GRADER_VERSION", 99)
-    # Re-point the _AREAS entry so the regrade picks up our shim.
     new_entry = (ds4_eval, always_fail, regrade_mod._AREAS["ds4-eval"][2])
     monkeypatch.setitem(regrade_mod._AREAS, "ds4-eval", new_entry)
 
     regraded = regrade_mod.regrade_result(canon)
     assert regraded.strict_pass_rate == 0.0
     assert regraded.grader_version == "ds4-eval=99"
-    # Δ vs declared (1.0) is the drift signal — surfaces in markdown.
     declared = regraded.metrics["declared_strict_pass_rate"]
     assert declared == 1.0
 
 
 def test_report_refuses_mixed_grader_versions(tmp_path):
-    """When two regraded results carry different grader_versions, the
-    markdown must surface the mismatch banner and place them in
-    separate per-version tables — never a single comparison row.
-    """
     a = CanonicalResult(
         area="ds4-eval",
         grader_version="ds4-eval=1",
@@ -551,10 +434,6 @@ def test_report_refuses_mixed_grader_versions(tmp_path):
 
 
 def test_regrade_writes_canonical_json_next_to_source(tmp_path):
-    """The regrade CLI writes regraded.json with canonical fields next
-    to each source result.json (default behaviour; --no-per-input opts
-    out).
-    """
     case_id = _real_ds4_case_id("choice")
     case = next(c for c in ds4_eval.DS4_EVAL_CASES if c["id"] == case_id)
     src = tmp_path / "run-A" / "result.json"
@@ -591,16 +470,11 @@ def test_regrade_writes_canonical_json_next_to_source(tmp_path):
     assert payload["grader_version"] == f"ds4-eval={ds4_eval.GRADER_VERSION}"
     assert payload["strict_pass_rate"] == pytest.approx(1.0)
 
-    # Markdown + sibling JSON aggregate both written when --out is .md.
     assert (tmp_path / "report.md").exists()
     assert (tmp_path / "report.json").exists()
 
 
 def test_regrade_skips_props_and_metadata_files(tmp_path):
-    """A sweep run dir with props.json / command.sh next to result.json
-    must not pick those up as graders' inputs (regression: an earlier
-    draft of the resolver picked everything ending in .json).
-    """
     src = tmp_path / "run-A" / "result.json"
     src.parent.mkdir(parents=True)
     case_id = _real_ds4_case_id("choice")
@@ -628,6 +502,5 @@ def test_regrade_skips_props_and_metadata_files(tmp_path):
     rc = regrade_main([str(tmp_path / "run-A"), "--out", str(tmp_path / "r.md"), "--no-per-input"])
     assert rc == 0
     md = (tmp_path / "r.md").read_text()
-    # Exactly one grader-version table → exactly one input picked up.
     assert md.count("## grader_version:") == 1
-    assert "props" not in md.lower() or "props.json" not in md  # negative assert
+    assert "props" not in md.lower() or "props.json" not in md
