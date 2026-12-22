@@ -50,7 +50,7 @@ DS4_SOURCES = {"GPQA Diamond", "SuperGPQA", "AIME2025", "COMPSEC"}
 # only way to make them comparable). Pure data fixes (typos in
 # ds4_eval_cases.json) DO NOT bump this — those don't change grading
 # logic, only the gold answers.
-GRADER_VERSION = 1
+GRADER_VERSION = 2
 
 # Combined cap from antirez/ds4 ds4_eval.c (`.max_tokens = 16000`). The
 # bench sends this as the standard OpenAI `max_tokens`; each server applies
@@ -107,7 +107,7 @@ def is_letter_boundary(before: str, after: str) -> bool:
 def find_ds4_choice_answer(generated: str, nchoices: int) -> str:
     """Permissive choice-letter extractor matching ds4_eval.c.
 
-    Strategy: find the literal "answer" keyword, then accept the next
+    Strategy: find the last explicit "answer" marker, then accept the next
     valid letter in a 96-character window. If no marker exists, fall
     back to the LAST valid letter in the whole text (ds4 plays loose
     with format so we accept anything that looks like a final letter).
@@ -116,8 +116,9 @@ def find_ds4_choice_answer(generated: str, nchoices: int) -> str:
         return "?"
     text = visible_text(generated)
     max_answer = chr(ord("A") + nchoices - 1)
-    answer = re.search(r"answer", text, flags=re.IGNORECASE)
-    if answer:
+    markers = list(re.finditer(r"\banswer\b", text, flags=re.IGNORECASE))
+    if markers:
+        answer = markers[-1]
         window = text[answer.start() : answer.start() + 96]
         for idx, char in enumerate(window):
             candidate = char.upper()
