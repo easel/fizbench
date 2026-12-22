@@ -1393,7 +1393,7 @@ def main() -> int:
                     merged = dict(record)
                     merged["_idx"] = idx
                     if args.area in _CODING_AREAS:
-                        # CONTRACT-003 §2: checkpoint rows carry no content to regrade
+                        # CONTRACT-003
                         if "content" in merged:
                             merged["graded"] = cfg["grade"](case, merged)
                             merged["pass"] = merged["graded"].get("pass", False)

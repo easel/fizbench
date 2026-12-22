@@ -526,7 +526,6 @@ def test_cli_resume_keeps_stored_verdict_when_completion_was_scrubbed(
                 "wall_seconds": 1.5,
                 "prompt_tokens": 10,
                 "completion_tokens": 5,
-                # No "content": the exporter scrubbed it on the way in.
                 "graded": {"correct": "unit-tests-pass", "status": "passed"},
             },
         },
