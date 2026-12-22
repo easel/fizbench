@@ -34,8 +34,6 @@ def permute_row(raw: dict) -> dict:
     old_idx = int(raw["expected_index"])
     if not (0 <= old_idx < len(choices)):
         raise ValueError(f"{raw.get('id')!r}: expected_index {old_idx} out of range")
-    # Deterministic per-case seed derived from the case id (stable across
-    # runs and machines; Python's builtin hash() would NOT be stable).
     seed = int(hashlib.sha256(raw["id"].encode("utf-8")).hexdigest(), 16)
     rng = random.Random(seed)
     order = list(range(len(choices)))
