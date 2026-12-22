@@ -1,10 +1,4 @@
-"""Command-line entry point: ``fizbench --area X --url Y --model Z``.
-
-Minimal dispatcher around fizbench.runner — exposes parallelism,
-forge / agent areas, sampling-from-card, and per-area max_tokens
-defaults so external users can `pip install fizbench` and benchmark
-any OpenAI-compatible endpoint.
-"""
+"""Command-line entry point for fizbench."""
 
 from __future__ import annotations
 
@@ -63,18 +57,13 @@ _AUTH_ENV_EMPTY_MSG = "--auth-env {name}: env var is empty or unset"
 
 
 class _AuthEnvEmpty(Exception):
-    """Raised by :func:`_resolve_auth_header` when an --auth-env var is empty.
-
-    Carries the formatted, user-facing message so each call site can route it
-    through its own error path (``ap.error`` vs ``print + return 2``).
-    """
+    """Raised when an --auth-env variable is empty or unset."""
 
 
 _CODING_AREAS = ("code", "code-exec")
 
 
 def _grader_version(area: str) -> str | None:
-    """Grader tag recorded with coding results, matching ``regrade``'s form."""
     if area in _CODING_AREAS:
         return f"{area}={humaneval.GRADER_VERSION}"
     return None
@@ -97,14 +86,6 @@ def _run_case_with_reasoning_cap(
     tracker: BudgetTracker | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    """``run_case``, retried once at a higher cap on hosts that ignore think-off.
-
-    The retry applies only to a coding case in think-off mode that was cut off
-    by the token cap after reasoning (or before emitting any answer), and only
-    while ``tracker``'s budget allows another request. A retried row's usage and
-    wall time are the totals of both requests, so every export bills both;
-    ``first_attempt`` and ``retry_attempt`` keep them apart.
-    """
     row = runner(**kwargs)
     if (
         reasoning_max_tokens is None
@@ -131,8 +112,6 @@ def _run_case_with_reasoning_cap(
         key: row.get(key) for key in ("max_tokens", "finish_reason", *_ATTEMPT_USAGE_KEYS)
     }
     retry["retry_attempt"] = {key: retry.get(key) for key in _ATTEMPT_USAGE_KEYS}
-    # A total is known only when both attempts reported it; the per-attempt
-    # figures above keep whatever was reported.
     incomplete = []
     for key in _ATTEMPT_USAGE_KEYS:
         values = (row.get(key), retry.get(key))
@@ -145,22 +124,11 @@ def _run_case_with_reasoning_cap(
 
 
 def _known_tokens(row: dict[str, Any]) -> int:
-    """Tokens the row is known to have used, for the budget (a lower bound)."""
     attempts = [row[k] for k in ("first_attempt", "retry_attempt") if k in row] or [row]
     return sum((a.get("prompt_tokens") or 0) + (a.get("completion_tokens") or 0) for a in attempts)
 
 
 def _resolve_auth_header(args, *, on_empty: str = "error") -> str:
-    """Build the ``Bearer <token>`` auth header from ``args.auth_env``.
-
-    Returns ``""`` when ``--auth-env`` is unset. When it is set but the env var
-    is empty:
-
-    * ``on_empty="error"`` raises :class:`_AuthEnvEmpty` with a ready-made
-      message (caller decides how to surface it / which exit code to use).
-    * ``on_empty="ignore"`` tolerates the empty value and returns ``""`` (used
-      by read-only probes like --list-models / preflight).
-    """
     if not args.auth_env:
         return ""
     token = os.environ.get(args.auth_env, "")
@@ -175,9 +143,6 @@ _TERSE_DROP_KEYS = frozenset({"_response", "_thinking_injection"})
 
 
 def _terse_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Strip the heavy per-row keys (raw ``_response`` blob, repeated
-    ``_thinking_injection`` echo) before serializing to JSON-out, keeping
-    file size sane. Returns fresh dicts; inputs are not mutated."""
     return [{k: v for k, v in r.items() if k not in _TERSE_DROP_KEYS} for r in rows]
 
 
@@ -190,11 +155,6 @@ def _write_area_json(
     summary: dict[str, Any],
     rows: list[dict[str, Any]],
 ) -> None:
-    """Write the standard ``**summary``-style per-area JSON envelope.
-
-    Used by areas (forge, agent_recorded) whose summary dict is spliced
-    in wholesale; areas with a fixed-key envelope build theirs inline.
-    """
     out_path.write_text(
         json.dumps(
             {
@@ -212,12 +172,6 @@ def _write_area_json(
 
 
 def _endpoint_host(url: str) -> str:
-    """Execution host per ``result-schema.md``: lowercased hostname, no port.
-
-    URL inputs go through :func:`urllib.parse.urlparse` (so IPv6 brackets and
-    ports are stripped); anything else falls back to the lowercased authority /
-    whole string, whitespace-trimmed.
-    """
     cleaned = url.strip()
     if "://" in cleaned:
         parsed = urlparse(cleaned)
@@ -227,10 +181,6 @@ def _endpoint_host(url: str) -> str:
     return cleaned.lower()
 
 
-# error substrings (lowercased) naming a model-side grading miss rather than
-# an infrastructure fault — item 152 sol S1 / F3. The vendored forge_eval
-# validators and scenario runner surface these as ``error_type`` strings /
-# exception names on rows whose last HTTP round-trip completed with 200.
 _MODEL_SIDE_GRADING_MARKERS: tuple[str, ...] = (
     "missingexpectedtoolcalls",
     "finalanswermissing",
@@ -258,7 +208,6 @@ _TRANSPORT_EXCEPTION_PREFIXES: tuple[str, ...] = (
 
 
 def _infer_failure_origin(row: dict[str, Any]) -> str:
-    """Classify a failed row as infrastructure vs model-side grading."""
     status = row.get("http_status")
     if isinstance(status, int) and status != 200:
         return "infra"
@@ -301,7 +250,6 @@ def _infer_failure_origin(row: dict[str, Any]) -> str:
 
 
 def _classify_infra_failure(row: dict[str, Any]) -> tuple[str, str]:
-    """Map infra failures to the seven canonical ``failure_reason`` enum values."""
     err = str(row.get("error") or "").lower()
     status = row.get("http_status")
     if status == 429 or (isinstance(status, int) and 500 <= status <= 599):
@@ -325,13 +273,6 @@ def _classify_infra_failure(row: dict[str, Any]) -> tuple[str, str]:
 
 
 def _classify_phase2_failure(row: dict[str, Any]) -> tuple[str, str]:
-    """Split a failed row into ``(outcome, failure_reason)`` per result-schema.
-
-    Infra-ish failures (transport errors, context exhaustion, router/slot
-    problems) map onto ``outcome=failed`` with a mapped infra reason; a row
-    that completed the HTTP round-trip but graded wrong stays
-    ``outcome=rejected`` / ``test_or_ci_failure``.
-    """
     origin = _infer_failure_origin(row)
     if origin == "grading":
         return "rejected", "test_or_ci_failure"
@@ -339,12 +280,6 @@ def _classify_phase2_failure(row: dict[str, Any]) -> tuple[str, str]:
 
 
 def _resolved_thinking_style(rows: list[dict[str, Any]], requested: str) -> str:
-    """Resolved wire style(s) on rows, else the request itself.
-
-    Every real row carries the resolved style. When rows disagree, emit
-    ``"mixed"`` so native summaries and envelopes never mask differing inputs
-    behind the first row or an unresolved ``auto`` request.
-    """
     styles: set[str] = set()
     for r in rows:
         s = r.get("thinking_style")
@@ -364,13 +299,6 @@ def _phase2_export(
     rows: list[dict[str, Any]],
     think: bool,
 ) -> None:
-    """Write ``--results-csv`` / ``--results-envelope`` outputs for one run.
-
-    The CSV carries the canonical 12-field ``result-schema.md`` shape via
-    :mod:`fizbench.results_csv`; the JSON envelope is the versioned
-    CONTRACT-003 §2 export (content-free records, null-not-zero telemetry).
-    Neither file ever receives prompt / output / session text.
-    """
     scored = [r for r in rows if not longctx.is_skipped_ctx_limit_row(r)]
     ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     requested_style = getattr(args, "thinking_style", "auto")
@@ -381,19 +309,12 @@ def _phase2_export(
         passed = bool(r.get("pass"))
         wall = float(r.get("wall_seconds") or 0.0)
         ttft = r.get("ttft_seconds")
-        # result-schema.md review-rounds rule: an automated bench pass has no
-        # human review rounds, so ``accepted_at_first_review="yes"`` is only
-        # valid together with ``review_rounds == 0``.
         if passed:
             outcome, failure_reason = "accepted", "none"
             accepted_first = "yes"
             review_rounds = 0
         else:
             outcome, failure_reason = _classify_phase2_failure(r)
-            # result-schema convention (same as adapters.run_adapter_row):
-            # an infra failure never reached review at all -> "na"; a row
-            # that completed the round-trip but graded wrong was rejected
-            # at review -> "no".
             accepted_first = "na" if outcome == "failed" else "no"
             review_rounds = 0
         csv_rows.append(
@@ -465,9 +386,6 @@ def _phase2_export(
         print(f"[fizbench] wrote {m}-record envelope to {args.results_envelope}", flush=True)
 
 
-# Phase 2B scope flags, as (cli name, argparse attribute) pairs. Callers pass
-# the subset a given dispatch path genuinely ignores so the warning never
-# lists flags that DO apply (item 152 P4A-1 residual R2).
 _PHASE2_SCOPE_FLAGS: tuple[tuple[str, str], ...] = (
     ("--profile", "profile"),
     ("--max-wall-seconds", "max_wall_seconds"),
@@ -478,9 +396,6 @@ _PHASE2_SCOPE_FLAGS: tuple[tuple[str, str], ...] = (
     ("--results-envelope", "results_envelope"),
 )
 
-# ``--parallel > 1`` still honors --profile / --results-csv / --results-envelope
-# (exports run after the pool drains); only mid-run budget + resume
-# enforcement is skipped.
 _PARALLEL_IGNORED_FLAGS: tuple[tuple[str, str], ...] = (
     ("--max-wall-seconds", "max_wall_seconds"),
     ("--max-cases", "max_cases"),
@@ -488,15 +403,6 @@ _PARALLEL_IGNORED_FLAGS: tuple[tuple[str, str], ...] = (
     ("--resume", "resume"),
 )
 
-# Forge honors --max-cases and the result exports since P4A-1; wall/token
-# budgets and resume checkpoints remain standard-run-only. --profile is NOT
-# listed: it flows through resolve_case_selection -> --questions into the
-# scenario slice before any area dispatch.
-# Sweeps honor --profile too — resolve_case_selection runs before dispatch and
-# the sweep consumes questions / longctx_tier — so it must NOT be listed here
-# (item 152 sol S1 / F4). What sweeps genuinely drop: mid-run budgets, resume
-# checkpoints, and the Phase-2B single-file exports (per-area native JSON +
-# combined summary are what they write instead).
 _SWEEP_IGNORED_FLAGS: tuple[tuple[str, str], ...] = (
     ("--max-wall-seconds", "max_wall_seconds"),
     ("--max-cases", "max_cases"),
@@ -519,14 +425,6 @@ def _warn_phase2_scope(
     *,
     ignored: tuple[tuple[str, str], ...] = _PHASE2_SCOPE_FLAGS,
 ) -> None:
-    """Note on stderr when Phase 2B flags are set outside the supported path.
-
-    ``ignored`` lists the ``(flag, attribute)`` pairs the caller's dispatch
-    path genuinely drops; anything outside that subset still applies and must
-    not be warned about (residual R2 — an operator should not think caps were
-    enforced, nor that exports were skipped). Warn rather than fail silently
-    so an operator does not think caps were enforced.
-    """
     active = [name for name, attr in ignored if getattr(args, attr, None) is not None]
     if active:
         print(
@@ -538,14 +436,6 @@ def _warn_phase2_scope(
 
 
 def _summarize_injection(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Roll the per-row ``_thinking_injection`` echoes into a single block.
-
-    The runner stamps the same injection dict on every row (the resolution
-    is identical across a run), so we just pick the first non-empty one
-    and surface it at the top level. Returns the canonical inactive block
-    when no row carries the field — e.g. a run with control_flag='off',
-    or a sweep area that ran before the feature shipped.
-    """
     for r in rows:
         info = r.get("_thinking_injection")
         if isinstance(info, dict):
@@ -553,9 +443,6 @@ def _summarize_injection(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return {"active": False, "token": None, "source": "none"}
 
 
-# Sampling fields threaded into run_case. The first three are also exposed as
-# explicit CLI flags (per-field override); the rest are card-only knobs the
-# CLI never surfaces but still forces from the card by default.
 _SAMPLING_FIELDS = (
     "temperature",
     "top_p",
@@ -564,7 +451,6 @@ _SAMPLING_FIELDS = (
     "presence_penalty",
     "repetition_penalty",
 )
-# CLI-overridable subset — these map to --temperature / --top-p / --top-k.
 _CLI_SAMPLING_FIELDS = ("temperature", "top_p", "top_k")
 
 
@@ -577,21 +463,7 @@ def resolve_sampling(
     cli_top_k: int | None,
     think: bool | None = None,
 ) -> tuple[dict[str, Any], str]:
-    """Compute the effective per-field sampling dict + its provenance source.
-
-    Precedence, per field:
-      1. explicit CLI flag (not None) → use it (per-field override), else
-      2. resolved card's ``sampling[field]`` when a card resolved and has it
-         AND ``--no-card-sampling`` was not passed → use it, else
-      3. omit (None).
-
-    Returns ``(sampling, source)`` where ``sampling`` carries only the fields
-    that resolved (missing key = omit on the wire) and ``source`` is:
-      * ``"none"``  — nothing resolved (no card / opted out, no CLI flags)
-      * ``"cli"``   — every resolved field came from a CLI flag
-      * ``"card"``  — every resolved field came from the card
-      * ``"mixed"`` — a blend of CLI overrides and card values
-    """
+    """Compute the effective per-field sampling dict and its provenance source."""
     card_block = {} if no_card_sampling else card_sampling(card, think)
     cli_values = {
         "temperature": cli_temperature,
@@ -624,13 +496,6 @@ AREAS = {
     "smoke": {
         "load": smoke.load_smoke_cases,
         "grade": smoke.grade_smoke_case,
-        # Roomy. The prompts only need a few tokens of actual answer,
-        # but servers with thinking on (ds4-server forces it, ignoring
-        # the client's `thinking: disabled`) can spend thousands of
-        # tokens on reasoning before emitting visible content. Most
-        # servers will EOS naturally well before the cap on these
-        # short prompts; the budget just keeps "model trips length
-        # mid-think" out of the smoke failure modes.
         "default_max_tokens": 4096,
         "default_thinking": False,
     },
@@ -644,7 +509,6 @@ AREAS = {
         "load": gsm8k.load_gsm8k_cases,
         "grade": gsm8k.grade_gsm8k_case,
         "default_max_tokens": gsm8k.GSM8K_MAX_TOKENS,
-        # 0-shot, raw model behavior. Users who want CoT pass --think.
         "default_thinking": False,
     },
     "truthfulqa-mc1": {
@@ -683,21 +547,12 @@ AREAS = {
         "default_max_tokens": 4096,
         "default_thinking": False,
     },
-    # Legacy single-turn area — kept for back-compat with archived
-    # result snapshots. See fizbench.areas.agent_recorded module
-    # docstring for why this was deprecated in favor of multi-turn.
     "agent_recorded_v1": {
         "load": agent_recorded.load_agent_recorded_v1_cases,
         "grade": agent_recorded.grade_agent_recorded_v1_case,
         "default_max_tokens": 4096,
         "default_thinking": False,
     },
-    # ``agent_recorded`` (new default, multi-turn + LLM judge) does NOT
-    # plug into _run_standard_area_to_dir's case-per-request loop — it
-    # needs cold/warm passes around each case and a judge call. The CLI
-    # dispatches it through ``_run_agent_recorded_to_dir`` (mirror of
-    # ``_run_forge_area_to_dir``). The entry below is a placeholder for
-    # introspection only; load/grade are unused on the new path.
     "agent_recorded": {
         "load": agent_recorded.load_agent_recorded_multi_turn_cases,
         "grade": agent_recorded.grade_multi_turn_replay_stub,
@@ -715,7 +570,6 @@ def select_cases(
     case_index: int | None = None,
     sources: list[str] | None = None,
 ) -> list[dict]:
-    """Filter cases by id / index / source / count."""
     out = list(cases)
     if sources:
         out = [c for c in out if c.get("source") in sources]
@@ -728,8 +582,6 @@ def select_cases(
     return out
 
 
-# Substrings in row["error"] that mean the server is unreachable — fail-fast
-# triggers on the first row matching any of these unless --no-fail-fast is set.
 _UNREACHABLE_ERRORS = (
     "ConnectionRefusedError",
     "ConnectionResetError",
@@ -742,33 +594,15 @@ _UNREACHABLE_ERRORS = (
 
 
 def _row_is_unreachable(row: dict) -> bool:
-    """True if row["error"] looks like a connection-level failure.
-
-    Used by the sweep's fail-fast guard. Timeouts and HTTP errors are
-    deliberately excluded — those are per-request failures, not a
-    server-down signal.
-    """
     err = row.get("error") or ""
     return any(marker in err for marker in _UNREACHABLE_ERRORS)
 
 
 def _forge_available() -> tuple[bool, str | None]:
-    """Probe whether the forge area is available.
-
-    The native OpenAI tool-calling transport works with stdlib only, so
-    forge is always available. Anthropic Messages transport remains optional
-    under ``fizbench[forge]``.
-    """
     return True, None
 
 
 def main() -> int:
-    # ── Subcommand short-circuit. ``fizbench regrade ...`` and friends
-    # (``snapshot``, ``report``, ``submit-baseline``) have their own
-    # argparse trees; intercept the verb BEFORE the main bench-args
-    # parser inspects sys.argv so the subcommand flags don't clash with
-    # the bench parser's positional / option semantics. Keeps full
-    # back-compat for plain ``fizbench --area X`` invocations.
     if len(sys.argv) >= 2 and sys.argv[1] == "regrade":
         from fizbench.regrade import main as regrade_main
 
@@ -821,9 +655,6 @@ def main() -> int:
         + ", ".join(sorted(set(AREAS) | {"forge"}))
         + ". Examples: --areas smoke / --areas all / --areas agent_recorded.",
     )
-    # Back-compat aliases. Kept accepted (and forwarded into --areas) so
-    # external scripts and docs that predate v0.2.5 don't break — a
-    # deprecation note is printed when either is used.
     ap.add_argument(
         "--area",
         choices=sorted(set(AREAS) | {"forge"}),
@@ -1115,9 +946,6 @@ def main() -> int:
     if args.max_total_tokens is not None and args.max_total_tokens <= 0:
         ap.error("--max-total-tokens must be > 0")
 
-    # ── Profile resolution (Phase 2B). Profile supplies defaults only —
-    # explicit --questions / --longctx-tier always win. Resolved here so
-    # every downstream path (selection, sweep dispatch) sees concrete values.
     args.questions, args.longctx_tier = resolve_case_selection(
         profile=args.profile,
         questions=args.questions,
@@ -1134,10 +962,6 @@ def main() -> int:
         n_done = len(load_completed_keys(args.resume))
         print(f"[fizbench] resume: {n_done} completed case(s) in {args.resume}", flush=True)
 
-    # ── --list-models: machine-readable id dump + exit. Skips area
-    # validation, the version banner, and preflight so the output is
-    # safe to pipe (`fizbench --list-models | head -5`). Exits 0 when
-    # one or more ids came back, 1 when /v1/models was empty / malformed.
     if args.list_models:
         auth_header = _resolve_auth_header(args, on_empty="ignore")
         _chosen, models = list_models(args.url, auth_header=auth_header)
@@ -1152,12 +976,6 @@ def main() -> int:
             print(mid)
         return 0
 
-    # ── Resolve --areas (canonical) + back-compat with --area.
-    # Exactly one of {--areas, --area} can be supplied; if nothing is set
-    # we default to the smoke area (the "is the server alive?" sanity
-    # check). Both forms collapse to a single list of area names in
-    # args.areas_list. --sweep was removed in v0.2.6 — use `--areas all`
-    # (or the `snapshot` subcommand) for the equivalent multi-area run.
     if args.areas is not None and args.area:
         ap.error("--areas cannot be combined with --area — use --areas")
 
@@ -1170,12 +988,6 @@ def main() -> int:
         "code",
         "longctx",
         "agent",
-        # ``agent_recorded`` is intentionally NOT in --areas all — it
-        # has SIDE EFFECTS (systemctl restart, real Anthropic billing
-        # for the judge) that don't belong in a CI smoke sweep. Run it
-        # explicitly: ``--areas agent_recorded``.
-        # ``agent_recorded_v1`` is similarly excluded — it's the
-        # deprecated single-turn variant kept for back-compat only.
         "forge",
     ]
 
@@ -1200,17 +1012,8 @@ def main() -> int:
                 ap.error(f"--areas: unknown area(s) {bad!r}. Valid: {sorted(valid)}")
             args.areas_list = wanted
 
-    # First line out: which version of fizbench is actually running.
-    # Surfaces stale uvx / pip caches at a glance — debugging "wait,
-    # which fizbench is this?" used to require digging through the
-    # area-header line buried after preflight + model resolution.
     print(f"[fizbench] v{__version__}", flush=True)
 
-    # ── Preflight: bail fast on an unreachable / mis-shaped server BEFORE
-    # firing case requests. The old behavior was to fall through to the
-    # per-case loop and burn ~92 timeouts on a typo'd --url; preflight
-    # surfaces "connection refused" in ~50ms with a one-line diagnostic.
-    # Skip when --no-preflight is set (chaos tests, intentional-failure CI).
     auth_for_probe = _resolve_auth_header(args, on_empty="ignore")
 
     server_honors_api_flags = False
@@ -1235,18 +1038,12 @@ def main() -> int:
     args.server_honors_api_flags = server_honors_api_flags
     args.props_model_card = props_model_card
 
-    # /v1/models auto-resolution. Only fires when the user left --model
-    # at the literal default; an explicit value (even if wrong) is
-    # respected so gateways with hundreds of models stay predictable.
-    # The preflight grid above already prints the list with `*` on the
-    # selected id, so this stage only needs a terse one-liner.
     if args.model == "default":
         resolved, models = list_models(args.url, auth_header=auth_for_probe)
         if resolved:
             args.model = resolved
             print(f"[fizbench] --model default → '{resolved}'", flush=True)
         elif models:
-            # Long list — refuse to guess; preflight already showed the list.
             print(
                 f"[fizbench] --model default: {len(models)} models exposed at "
                 f"{normalize_base_url(args.url)}/v1/models — sending 'default' as-is. "
@@ -1263,14 +1060,6 @@ def main() -> int:
                 flush=True,
             )
 
-    # ── Card resolution + light preflight classification. Resolve the
-    # model card now that --model is finalized: /props.model_card wins
-    # (authoritative), else the bundled registry keyed by the normalized
-    # stem. The resolved card drives the thinking-token resolver in
-    # run_case (via model_card=), and its provenance is stamped per row.
-    # Logging only — we record the resolution and whether the model is
-    # thinking-capable; we do NOT build the full provider-capability matrix
-    # (Tier 2, deferred).
     resolved_card, card_source = resolve_card(args.model, getattr(args, "props_model_card", None))
     card_stem = normalize_model_card_stem(args.model)
     thinking_capable = card_is_thinking_capable(resolved_card)
@@ -1284,12 +1073,6 @@ def main() -> int:
         flush=True,
     )
 
-    # ── Effective sampling. By default we FORCE the resolved card's sampling
-    # block (so card-less servers — OpenRouter / MLX — run with the model's
-    # recommended decode params instead of the provider's defaults); explicit
-    # --temperature/--top-p/--top-k override per field, and --no-card-sampling
-    # opts out entirely (CLI-flags-or-omit). Threaded into both run_case call
-    # sites below. See resolve_sampling for the precedence.
     sampling, sampling_source = resolve_sampling(
         card=resolved_card,
         no_card_sampling=getattr(args, "no_card_sampling", False),
@@ -1332,23 +1115,14 @@ def main() -> int:
     args.effective_max_ctx = effective_max_ctx
     args.max_ctx_source = max_ctx_source
 
-    # ── Multi-area dispatch: anything > 1 area in args.areas_list runs
-    # through the sweep path, which writes per-area JSON + a combined
-    # summary under <out-dir>/<name>/. Single-area runs use the slimmer
-    # in-place path below (single JSON-out, no snapshot dir).
     if len(args.areas_list) > 1:
         from fizbench._orchestrate import _run_sweep
 
         _warn_phase2_scope(args, "multi-area sweeps", ignored=_SWEEP_IGNORED_FLAGS)
         return _run_sweep(args)
 
-    # Single area from here on — alias into args.area so the existing
-    # forge / generic-area branches keep working unchanged.
     args.area = args.areas_list[0]
 
-    # agent_recorded multi-turn replay also owns its runner (cold/warm
-    # passes around each case + LLM judge). Same dispatch pattern as
-    # forge — early branch, write its own JSON.
     if args.area == "agent_recorded":
         from fizbench.areas.agent_recorded import run_agent_recorded_area
 
@@ -1370,7 +1144,7 @@ def main() -> int:
                 questions=args.questions,
                 replay_mode=getattr(args, "agent_recorded_replay_mode", "sequential"),
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             print(f"[fizbench] agent_recorded: {exc}", file=sys.stderr, flush=True)
             return 3
         for idx, r in enumerate(rows, start=1):
@@ -1416,21 +1190,12 @@ def main() -> int:
             print(f"[fizbench] wrote {len(rows)} rows to {args.json_out}", flush=True)
         return 0
 
-    # Forge takes a completely different path — it owns its own runner
-    # (recording AnthropicClient + scenario driver) instead of using
-    # run_case + a grader. Dispatch early.
     if args.area == "forge":
         from fizbench.areas.forge import run_forge_area
 
-        # forge honors --max-cases + the result exports (P4A-1); wall/token
-        # budgets and resume remain standard-run-only. --profile already flow
-        # through resolve_case_selection -> questions above.
         _warn_phase2_scope(args, "forge", ignored=_FORGE_IGNORED_FLAGS)
 
         max_tokens = args.max_tokens if args.max_tokens is not None else 4096
-        # Forge has no AREAS entry (it owns its runner); the historical
-        # behavior is thinking off unless explicitly requested. Explicit
-        # --think / --no-think now apply uniformly across areas (P4A-1).
         think = args.think if args.think is not None else False
         thinking_style = getattr(args, "thinking_style", "auto")
         try:
@@ -1501,8 +1266,6 @@ def main() -> int:
 
     max_tokens = args.max_tokens if args.max_tokens is not None else cfg["default_max_tokens"]
     think = args.think if args.think is not None else cfg["default_thinking"]
-    # The mode is now known (explicit flag or the area default): the card's
-    # sampler follows it, not just an explicit --no-think.
     args.sampling, args.sampling_source = args.sampling_resolver(think)
 
     try:
@@ -1516,10 +1279,6 @@ def main() -> int:
         flush=True,
     )
 
-    # Capability gate: only inject think/nothink tokens when the resolved
-    # card is thinking-capable. A non-thinking model (or unresolved card)
-    # forces the flag off so neither the card nor the family-map fallback
-    # injects a token into a model that has no thinking channel.
     effective_thinking_control = (
         getattr(args, "prompt_thinking_control", "off")
         if card_is_thinking_capable(getattr(args, "resolved_card", None))
@@ -1530,7 +1289,6 @@ def main() -> int:
     )
     thinking_style = getattr(args, "thinking_style", "auto")
 
-    # Read by ``_do`` before a retry; stays None on the parallel path.
     tracker: BudgetTracker | None = None
     if (
         args.max_wall_seconds is not None
@@ -1596,14 +1354,9 @@ def main() -> int:
         return row, graded
 
     rows: list[dict[str, Any]] = []
-    # Phase 2B budget guard + resumable checkpoints (sequential path only).
-    # The parallel path warns and ignores both (concurrent futures are
-    # already in flight when a cap trips; Phase 3 follow-up).
     completed_keys = load_completed_keys(args.resume) if args.resume is not None else set()
     resumed_skipped = 0
     if args.parallel > 1:
-        # Parallel runs cannot enforce budget/resume mid-flight: say so loudly
-        # instead of letting caps silently do nothing.
         budget_or_resume_active = any(
             value is not None
             for value in (
@@ -1619,10 +1372,6 @@ def main() -> int:
                 f"--parallel={args.parallel} runs (budget/resume ignored)",
                 ignored=_PARALLEL_IGNORED_FLAGS,
             )
-        # Parallel runner: stateless HTTP gateways (OpenRouter etc.) can
-        # serve many concurrent requests. Local single-GPU servers just
-        # queue them. Output streams "as completed" but the JSON-out rows
-        # are sorted back to selection order so snapshots stay deterministic.
         from concurrent.futures import ThreadPoolExecutor, as_completed
 
         with ThreadPoolExecutor(max_workers=args.parallel) as pool:
@@ -1633,9 +1382,6 @@ def main() -> int:
                 print(format_row(row["_idx"], row, graded), flush=True)
         rows.sort(key=lambda r: r["_idx"])
     else:
-        # Sanitized result payloads persisted alongside completed keys, so a
-        # resumed run exports the COMPLETE run (pass rate / CSV / envelope)
-        # rather than only the newly-run tail.
         resumed_records = load_checkpoint_rows(args.resume) if args.resume is not None else {}
         resumed_merged = 0
         for idx, case in enumerate(selected, start=1):
@@ -1647,7 +1393,6 @@ def main() -> int:
                     merged = dict(record)
                     merged["_idx"] = idx
                     if args.area in _CODING_AREAS:
-                        # Never mix a stored verdict from an older grader.
                         merged["graded"] = cfg["grade"](case, merged)
                         merged["pass"] = merged["graded"].get("pass", False)
                     rows.append(merged)
@@ -1665,9 +1410,6 @@ def main() -> int:
             rows.append(row)
             print(format_row(idx, row, graded), flush=True)
             if longctx.is_skipped_ctx_limit_row(row):
-                # Context-limit skips never reached the model: they must not
-                # consume --max-cases nor stick permanently in the checkpoint
-                # (a later resume with a larger context should still run them).
                 continue
             if tracker is not None:
                 tracker.note_case(wall_seconds=row.get("wall_seconds"), tokens=_known_tokens(row))
@@ -1689,7 +1431,6 @@ def main() -> int:
                     },
                 )
         if resumed_merged:
-            # Interleave resumed rows back into selection order.
             rows.sort(key=lambda r: r.get("_idx", 0))
         if resumed_skipped:
             print(
@@ -1714,13 +1455,6 @@ def main() -> int:
         flush=True,
     )
 
-    # ── Post-run thinking-control verification. Counts rows whose
-    # reasoning_tokens / reasoning_content contradict the requested
-    # mode; flips honored=False when contradicting/n exceeds the 5%
-    # slack. The block is written into the result JSON (canonical
-    # schema fields) AND surfaced as a stderr warning so an operator
-    # running `--no-think` against OpenRouter sees the failure at the
-    # bottom of the bench output, not buried inside the result file.
     requested_mode = "think" if think else "nothink"
     honored, contradicting = verify_thinking_control(scored_rows, requested_mode)
     injection_summary = _summarize_injection(scored_rows)
@@ -1736,9 +1470,6 @@ def main() -> int:
         )
 
     if args.json_out:
-        # Drop the raw _response blob + the per-row _thinking_injection
-        # echo (it's the same on every row; the top-level summary is what
-        # consumers read) from JSON-out by default to keep file size sane.
         terse = _terse_rows(rows)
         ttfts = [
             r["ttft_seconds"] for r in scored_rows if isinstance(r.get("ttft_seconds"), int | float)
@@ -1793,13 +1524,6 @@ def main() -> int:
     return 0 if pass_n == len(scored_rows) or gate_env is None else 1
 
 
-# Run-orchestration functions live in fizbench._orchestrate to keep this
-# module focused on arg-parse + dispatch. They depend on the shared helpers
-# defined above, so _orchestrate imports back from cli — a two-way
-# dependency. To avoid a circular import at module load we resolve the names
-# lazily via PEP 562 __getattr__: ``from fizbench.cli import _run_sweep``
-# (snapshot.py, tests, main()) still works, but the _orchestrate module is
-# only pulled in on first access, after cli has finished initialising.
 _ORCHESTRATION_EXPORTS = frozenset(
     {
         "_run_forge_area_to_dir",

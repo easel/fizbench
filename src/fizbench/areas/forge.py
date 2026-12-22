@@ -1,21 +1,4 @@
-"""Forge tool-calling evaluation area for ``--area forge``.
-
-Supports two transports:
-
-  * ``openai``    — Native stdlib OpenAI ``/v1/chat/completions`` tool-calling
-                    transport (``tools``, ``tool_choice``, ``tool_calls``,
-                    ``role="tool"`` results, plus ``call:<verb>{...}`` fallback).
-                    Works with ZERO third-party dependencies on local servers
-                    (``ds4``, ``QEngine``, ``llama.cpp``, ``omlx``) and hosted
-                    OpenAI/Grok/OpenRouter endpoints.
-  * ``anthropic`` — Optional Anthropic Messages SDK transport (``fizbench[forge]``).
-
-When ``pydantic`` / ``forge_eval`` are installed, the ``openai`` transport can
-drive ``forge_eval``'s full scenario suite via ``_RecordingOpenAIClient``; in a
-bare stdlib-only core install (``dependencies = []``), it runs the built-in
-stdlib OpenAI multi-turn tool-calling scenarios with identical row/iteration
-telemetry.
-"""
+"""Forge tool-calling evaluation area for ``--area forge``."""
 
 from __future__ import annotations
 
@@ -38,31 +21,14 @@ from fizbench._thinking import (
 from fizbench._urls import normalize_base_url
 from fizbench.runner import _extract_timings, extract_token_details
 
-# Pattern for ``call:<verb>{`` openers. The verb part allows snake_case,
-# kebab-case, dotted, or namespaced (``ns:verb``) names — same alphabet
-# as ``_CALL_INVOCATION`` in fizbench.areas.agent.
-#
-# The leading prefix accepts ``^`` (start), whitespace, common punctuation,
-# OR an underscore. The underscore is required to handle a SentencePiece
-# tokenizer-residual artifact post-bragi-channel-routing where the gemma
-# server occasionally emits raw tokens like ``_call:foo{...}``. Matching
-# ``\bcall:`` would miss these because ``_`` is a word char and the word-
-# boundary ``\b`` does not fire between ``_`` and ``c``. Verified 2026-05-31
-# against gemma-4-26b smoke test on lucebox-hub:cuda12 @ 8039911.
 _CALL_OPEN = re.compile(r"(?:^|(?<=[\s,;:\(\[\{\}\)\]\>_]))call:([A-Za-z0-9_.:-]+)\s*\{")
 
 
 def _balanced_braces_end(text: str, start: int) -> int | None:
-    """Return the index *after* the closing ``}`` that matches ``text[start] == '{'``.
-
-    Respects nesting and skips over string literals (single + double
-    quoted, with backslash escapes). Returns ``None`` if no matching
-    close brace is found.
-    """
     depth = 0
     i = start
     n = len(text)
-    in_str: str | None = None  # None or one of ", '
+    in_str: str | None = None
     while i < n:
         ch = text[i]
         if in_str is not None:
@@ -88,34 +54,12 @@ def _balanced_braces_end(text: str, start: int) -> int | None:
 
 
 def _coerce_relaxed_json(payload: str) -> Any:
-    """Parse a relaxed JSON5-ish arg block (unquoted keys, etc.).
-
-    The plain-text tool emissions look like ``{country: "France"}`` —
-    valid JSON5 but not strict JSON. Strategy:
-
-    1. Try ``json.loads`` first (covers cases where the model happens to
-       emit valid JSON).
-    2. Else quote bare keys (``foo:`` → ``"foo":``) and retry.
-    3. If parsing still fails, raise ``ValueError`` so the caller can
-       drop the invocation without crashing the bench.
-    """
     payload = payload.strip()
     try:
         return json.loads(payload)
     except (json.JSONDecodeError, ValueError):
         pass
 
-    # Permissive pass: quote bare keys. The regex matches an identifier
-    # followed by ``:`` only when it isn't already inside a string. We
-    # walk the text and skip string contents to avoid mangling values.
-    #
-    # When we open a single-quoted string we emit a ``"`` for the opener,
-    # then re-emit each inner char verbatim (un-escaping a ``\'`` to a
-    # literal apostrophe and escaping any bare ``"`` to ``\"``) until we
-    # hit the matching close ``'``, which we again rewrite to ``"``. This
-    # keeps payloads like ``{q: "it's time"}`` intact — a global
-    # ``.replace("'", '"')`` would convert the apostrophe inside the
-    # double-quoted value and break parsing.
     out: list[str] = []
     i = 0
     n = len(payload)
@@ -126,10 +70,8 @@ def _coerce_relaxed_json(payload: str) -> Any:
             if ch == "\\" and i + 1 < n:
                 nxt = payload[i + 1]
                 if in_str == "'" and nxt == "'":
-                    # \' inside a single-quoted string → literal apostrophe
                     out.append("'")
                 elif in_str == "'" and nxt == '"':
-                    # \" inside a single-quoted string → must escape for double-quoted JSON
                     out.append('\\"')
                 else:
                     out.append(ch)
@@ -137,13 +79,11 @@ def _coerce_relaxed_json(payload: str) -> Any:
                 i += 2
                 continue
             if ch == in_str:
-                # Close: emit the appropriate close char (always " for JSON).
                 out.append('"')
                 in_str = None
                 i += 1
                 continue
             if in_str == "'" and ch == '"':
-                # Bare double quote inside a single-quoted string must be escaped.
                 out.append('\\"')
                 i += 1
                 continue
@@ -151,7 +91,6 @@ def _coerce_relaxed_json(payload: str) -> Any:
             i += 1
             continue
         if ch in ('"', "'"):
-            # Normalize single-quoted strings to double-quoted so json.loads accepts them.
             if ch == "'":
                 out.append('"')
                 in_str = "'"
@@ -160,7 +99,6 @@ def _coerce_relaxed_json(payload: str) -> Any:
                 in_str = ch
             i += 1
             continue
-        # Try to match a bare identifier followed by optional whitespace + ':'
         m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)(\s*:)", payload[i:])
         if m and (not out or out[-1] not in ('"',)):
             out.append('"')
@@ -176,14 +114,6 @@ def _coerce_relaxed_json(payload: str) -> Any:
 
 
 def _strip_plain_text_tool_calls(text: str) -> str:
-    """Remove every full ``call:<verb>{...}`` span from *text*.
-
-    Used to clean a model's narrative reasoning before echoing it back
-    as the assistant message that precedes a synthesized tool call —
-    without this, the conversation history accumulates duplicate signal
-    (the structured tool_use AND its plain-text twin) and re-train the
-    model toward the wrong shape inside a single scenario.
-    """
     if not text:
         return text
     out: list[str] = []
@@ -198,8 +128,6 @@ def _strip_plain_text_tool_calls(text: str) -> str:
         brace_open = m.end() - 1
         brace_end = _balanced_braces_end(text, brace_open)
         if brace_end is None:
-            # Unbalanced — leave the rest as-is (we couldn't have
-            # synthesized a ToolCall from this span anyway).
             out.append(text[m.start() :])
             break
         pos = brace_end
@@ -207,20 +135,6 @@ def _strip_plain_text_tool_calls(text: str) -> str:
 
 
 def _parse_plain_text_tool_calls(text: str) -> list[dict[str, Any]]:
-    """Extract ``call:<verb>{args}`` invocations from a plain-text response.
-
-    Returns a list of ``{"name": <verb>, "input": <dict>}`` dicts —
-    same shape as Anthropic ``tool_use`` content blocks minus the SDK
-    object overhead — preserving emission order. The caller wraps each
-    entry in a ``ToolCall`` (forge-internal type) or a record dict
-    (snapshot ``tool_calls`` field).
-
-    Malformed args (unparseable even after the permissive pass) cause
-    that single invocation to be dropped — no exception escapes, no
-    placeholder tool_use is synthesized. This keeps a partially-mangled
-    response from crashing the bench while still surfacing the
-    correctly-formatted calls that precede or follow it.
-    """
     if not text:
         return []
     results: list[dict[str, Any]] = []
@@ -230,12 +144,9 @@ def _parse_plain_text_tool_calls(text: str) -> list[dict[str, Any]]:
         if m is None:
             break
         name = m.group(1)
-        brace_open = m.end() - 1  # index of the '{' itself
+        brace_open = m.end() - 1
         brace_end = _balanced_braces_end(text, brace_open)
         if brace_end is None:
-            # Unbalanced — stop scanning (the rest of the text can't
-            # reliably contain more calls if we got the bracket count
-            # wrong).
             break
         payload = text[brace_open + 1 : brace_end - 1]
         try:
@@ -243,7 +154,6 @@ def _parse_plain_text_tool_calls(text: str) -> list[dict[str, Any]]:
             if not isinstance(args, dict):
                 raise ValueError("tool args must be a JSON object")
         except (ValueError, json.JSONDecodeError):
-            # Drop this invocation, keep scanning past it.
             pos = brace_end
             continue
         results.append({"name": name, "input": args})
@@ -251,24 +161,12 @@ def _parse_plain_text_tool_calls(text: str) -> list[dict[str, Any]]:
     return results
 
 
-# Vendored forge_eval lives next to this module (one level up, under
-# fixtures/). Insert the fixtures dir on sys.path so the package
-# imports as ``forge_eval`` without polluting site-packages.
 _FIXTURES_DIR = Path(__file__).resolve().parent.parent / "fixtures"
 if str(_FIXTURES_DIR) not in sys.path:
     sys.path.insert(0, str(_FIXTURES_DIR))
 
 
 def _forge_anthropic_finish_reason(stop_reason: str | None) -> str | None:
-    """Map Anthropic stop_reason → OpenAI-shape finish_reason.
-
-    Lets forge rows share the ds4-eval row schema's finish_reason
-    field. Anthropic's lexicon:
-      end_turn       → stop
-      max_tokens     → length
-      tool_use       → tool_calls
-      stop_sequence  → stop
-    """
     return {
         "end_turn": "stop",
         "stop_sequence": "stop",
@@ -278,13 +176,6 @@ def _forge_anthropic_finish_reason(stop_reason: str | None) -> str | None:
 
 
 def _forge_extract_timings(raw_usage: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Pluck usage.timings from a raw Anthropic-shape usage dict.
-
-    dflash-style servers attach ``prefill_ms`` / ``decode_ms`` /
-    ``decode_tokens_per_sec`` inside ``usage.timings``; native
-    Anthropic does not. Returns None when the server doesn't surface
-    them so downstream aggregation can no-op cleanly.
-    """
     if not isinstance(raw_usage, dict):
         return None
     timings = raw_usage.get("timings")
@@ -298,19 +189,11 @@ def _forge_extract_timings(raw_usage: dict[str, Any] | None) -> dict[str, Any] |
 
 
 def _forge_aggregate_timings(per_call: list[dict[str, Any] | None]) -> dict[str, Any] | None:
-    """Sum per-iteration timings into a scenario-level summary.
-
-    Each forge scenario makes N sequential ``send()`` calls. We add the
-    per-call ``prefill_ms`` / ``decode_ms`` and recompute the
-    tokens-per-sec from the totals so the scenario row carries a
-    comparable timing block (rather than the last call's timings).
-    """
     valid = [t for t in per_call if isinstance(t, dict) and t]
     if not valid:
         return None
     prefill_ms = sum(float(t.get("prefill_ms") or 0) for t in valid)
     decode_ms = sum(float(t.get("decode_ms") or 0) for t in valid)
-    # Aggregate tok/s recomputed at top-level after we know total tokens.
     return {
         "prefill_ms": round(prefill_ms, 1) if prefill_ms else 0.0,
         "decode_ms": round(decode_ms, 1) if decode_ms else 0.0,
@@ -337,7 +220,6 @@ _USAGE_ATTRS = (
 
 
 def _extract_anthropic_usage_dict(response: Any) -> dict[str, Any] | None:
-    """Extract a plain usage dict from an Anthropic response or mock object."""
     model_dump = getattr(response, "model_dump", None)
     if callable(model_dump):
         try:
@@ -369,7 +251,6 @@ def _extract_anthropic_usage_dict(response: Any) -> dict[str, Any] | None:
 
 
 def _aggregate_forge_telemetry(iterations: list[dict[str, Any]]) -> dict[str, Any]:
-    """Sum token telemetry and timings across a scenario's iterations."""
     prompt_vals = [
         int(it["prompt_tokens"]) for it in iterations if it.get("prompt_tokens") is not None
     ]
@@ -398,7 +279,6 @@ def _aggregate_forge_telemetry(iterations: list[dict[str, Any]]) -> dict[str, An
 
 
 def _resolve_forge_transport(url: str, transport: str) -> str:
-    """Resolve ``auto|openai|anthropic`` to ``openai`` or ``anthropic``."""
     t = (transport or "auto").strip().lower()
     if t in {"openai", "anthropic"}:
         return t
@@ -430,17 +310,6 @@ def _openai_post_chat(
     reasoning_effort: str = "high",
     thinking_budget_tokens: int | None = None,
 ) -> tuple[dict[str, Any], int, float]:
-    """POST one OpenAI ``/v1/chat/completions`` turn via stdlib urllib.
-
-    ``thinking_style`` carries the *resolved* wire style (``openai``,
-    ``anthropic``, ``qwen``, or ``off``); when given, the single
-    provider-appropriate thinking parameter is attached exactly like
-    :func:`fizbench.runner.run_case` does — including ``reasoning_effort`` /
-    ``thinking_budget_tokens`` so ``--reasoning-effort`` / ``--thinking-budget-tokens``
-    reach the wire on every transport (item 152 sol S1 / F2) — so explicit
-    ``--think`` / ``--no-think`` behaves identically across areas
-    (item 152 P4A-1).
-    """
     body: dict[str, Any] = {
         "model": model,
         "messages": messages,
@@ -520,11 +389,6 @@ def _parse_openai_tool_calls(
     *,
     syn_counter: Iterator[int] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Extract tool calls from OpenAI ``message.tool_calls`` or plain-text fallback.
-
-    Returns ``(parsed_calls, used_native_tool_calls)`` where each item has
-    ``{"id": str, "name": str, "arguments": dict}``.
-    """
     raw_calls = msg.get("tool_calls") or []
     parsed: list[dict[str, Any]] = []
     if isinstance(raw_calls, list) and raw_calls:
@@ -572,12 +436,10 @@ def _parse_openai_tool_calls(
 
 
 def _native_anthropic_wire_style(resolved_style: str) -> str:
-    """Style label for rows/summary when the native Anthropic wire sends ``thinking``."""
     return "anthropic" if resolved_style != "off" else "off"
 
 
 def _anthropic_blocks_from_response(response: Any) -> list[dict[str, Any]]:
-    """Extract signed ``thinking`` / ``redacted_thinking`` blocks unchanged."""
     blocks: list[dict[str, Any]] = []
     for block in getattr(response, "content", None) or []:
         btype = getattr(block, "type", None)
@@ -601,7 +463,6 @@ def _anthropic_blocks_from_response(response: Any) -> list[dict[str, Any]]:
 
 
 def _assistant_tool_turn_key(msg: dict[str, Any]) -> tuple[str, ...] | None:
-    """Ordered tuple of emitted ``tool_use`` / ``tool_calls`` IDs for one assistant turn."""
     if msg.get("role") != "assistant" or not msg.get("tool_calls"):
         return None
     ids: list[str] = []
@@ -615,7 +476,6 @@ def _assistant_tool_turn_key(msg: dict[str, Any]) -> tuple[str, ...] | None:
 
 
 def _tool_use_ids_from_native_response(response: Any) -> tuple[str, ...] | None:
-    """Native ``tool_use`` block IDs from an Anthropic response (synthesis excluded)."""
     tool_ids: list[str] = []
     for block in getattr(response, "content", None) or []:
         if getattr(block, "type", None) != "tool_use":
@@ -630,7 +490,6 @@ def _inject_anthropic_thinking_blocks(
     messages: list[dict[str, Any]],
     blocks_by_turn: dict[tuple[str, ...], list[dict[str, Any]]],
 ) -> list[dict[str, Any]]:
-    """Attach prior-turn Anthropic thinking blocks keyed by tool-call identity."""
     if not blocks_by_turn:
         return messages
     enriched: list[dict[str, Any]] = []
@@ -677,7 +536,6 @@ def _run_stdlib_openai_forge(
     thinking_budget_tokens: int | None = None,
     max_cases: int | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Run built-in multi-turn OpenAI tool-calling scenarios using stdlib only."""
     scenarios = _build_stdlib_forge_scenarios()
     if tags:
         tagset = set(tags)
@@ -688,9 +546,6 @@ def _run_stdlib_openai_forge(
     if questions:
         scenarios = scenarios[:questions]
     if max_cases is not None:
-        # --max-cases on this sequential runner matches BudgetTracker
-        # semantics: stop before starting case N+1 == a deterministic
-        # leading slice of the (already filtered) scenario order.
         scenarios = scenarios[:max_cases]
 
     if not scenarios:
@@ -895,7 +750,6 @@ def _run_stdlib_openai_forge(
 
 
 def _build_stdlib_forge_scenarios() -> list[dict[str, Any]]:
-    """Build deterministic stdlib-only multi-turn OpenAI tool-calling scenarios."""
 
     def _tool(
         name: str, description: str, properties: dict[str, Any], required: list[str]
@@ -913,7 +767,6 @@ def _build_stdlib_forge_scenarios() -> list[dict[str, Any]]:
             },
         }
 
-    # 1. Sequential 2-step lookup
     def _d_basic(name: str, args: dict[str, Any], _state: dict[str, Any]) -> dict[str, Any]:
         if name == "list_services":
             return {"services": ["auth-gateway", "billing-api"]}
@@ -933,7 +786,6 @@ def _build_stdlib_forge_scenarios() -> list[dict[str, Any]]:
             return False, "FinalAnswerMissingToolFacts"
         return True, None
 
-    # 2. Error recovery
     def _d_err(name: str, args: dict[str, Any], _state: dict[str, Any]) -> dict[str, Any]:
         if name == "query_metrics":
             reg = args.get("region")
@@ -955,7 +807,6 @@ def _build_stdlib_forge_scenarios() -> list[dict[str, Any]]:
             return False, "FinalAnswerMissingRecoveredMetric"
         return True, None
 
-    # 3. 3-step sequential ticket workflow
     def _d_3step(name: str, args: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
         if name == "search_tickets":
             return {"tickets": [{"id": "INC-204", "title": "cache miss spike"}]}
@@ -988,7 +839,6 @@ def _build_stdlib_forge_scenarios() -> list[dict[str, Any]]:
             return False, "FinalAnswerMissingTicketId"
         return True, None
 
-    # 4. Stateful config update + verify
     def _d_stateful(name: str, args: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
         if name == "read_config":
             return {"threshold": state["threshold"]}
@@ -1014,7 +864,6 @@ def _build_stdlib_forge_scenarios() -> list[dict[str, Any]]:
             return False, "FinalAnswerMissingUpdatedThreshold"
         return True, None
 
-    # 5. Multi-tool parallel/paired read
     def _d_multi(name: str, args: dict[str, Any], _s: dict[str, Any]) -> dict[str, Any]:
         if name == "get_cpu_usage":
             return {"node": args.get("node"), "cpu_pct": 63}
@@ -1032,7 +881,6 @@ def _build_stdlib_forge_scenarios() -> list[dict[str, Any]]:
             return False, "FinalAnswerMissingMetricValues"
         return True, None
 
-    # 6. Strict typed arguments
     def _d_typed(name: str, args: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
         if name == "schedule_job":
             ok_types = (
@@ -1057,7 +905,6 @@ def _build_stdlib_forge_scenarios() -> list[dict[str, Any]]:
             return False, "FinalAnswerMissingJobId"
         return True, None
 
-    # 7. Direct no-tool scenario
     def _d_notool(name: str, _args: dict[str, Any], _s: dict[str, Any]) -> dict[str, Any]:
         return {"error": f"unexpected tool call {name!r}"}
 
@@ -1227,23 +1074,6 @@ def run_forge_area(
     server_honors_api_flags: bool = False,
     max_cases: int | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Run forge tool-calling scenarios via OpenAI or Anthropic transport.
-
-    ``transport`` (``auto|openai|anthropic``) defaults to ``openai`` for all
-    OpenAI-compatible / local servers without requiring ``anthropic`` SDK.
-    When ``forge_eval`` + ``pydantic`` are importable, the OpenAI transport can
-    drive ``forge_eval``'s full scenario suite; otherwise it runs the stdlib-only
-    multi-turn OpenAI scenarios cleanly.
-
-    ``think`` / ``thinking_style`` mirror the standard areas' ``--think`` /
-    ``--no-think`` / ``--thinking-style`` contract (item 152 P4A-1): the style
-    resolves once here and the resolved values ride along in every summary and
-    row so native JSON / CSV / envelope exports stay consistent. The card /
-    capability inputs below feed that same resolution so a sweep entry matches
-    the single-area CLI byte-for-byte (item 152 sol S1 / F2). ``max_cases``
-    caps the scenario count deterministically (leading slice, matching
-    BudgetTracker's stop-before-next-case semantics on a sequential runner).
-    """
     resolved_transport = _resolve_forge_transport(url, transport)
     resolved_style = resolve_thinking_style(
         thinking_style,
@@ -1290,8 +1120,6 @@ def run_forge_area(
         import asyncio
 
         class _RecordingOpenAIClient:
-            """Stdlib OpenAI ``/v1/chat/completions`` LLMClient for forge_eval."""
-
             api_format = "openai"
 
             def __init__(self) -> None:
@@ -1495,7 +1323,6 @@ def run_forge_area(
             "wall_seconds": round(sum(float(r.get("wall_seconds") or 0.0) for r in rows), 3),
         }
 
-    # Anthropic Messages SDK transport (optional [forge] extra).
     import asyncio
     import json as _json
 
@@ -1530,8 +1357,6 @@ def run_forge_area(
 
     api_key = "dummy"
     if auth_header:
-        # The Anthropic SDK reads x-api-key from this string. Strip
-        # ``Bearer `` if the caller used --auth-env.
         api_key = auth_header.removeprefix("Bearer ").strip() or "dummy"
 
     wire_style = _native_anthropic_wire_style(resolved_style)
@@ -1542,10 +1367,7 @@ def run_forge_area(
             think=True,
         )
 
-    # ── Recording client ──────────────────────────────────────────────
     class _RecordingAnthropicClient(AnthropicClient):  # type: ignore[misc, valid-type]
-        """AnthropicClient that records every send() into iteration_log."""
-
         def __init__(
             self,
             *a: Any,
@@ -1557,14 +1379,6 @@ def run_forge_area(
         ) -> None:
             super().__init__(*a, **kw)
             self.iteration_log: list[dict[str, Any]] = []
-            # Thinking controls resolved by run_forge_area. The vendored
-            # AnthropicClient never sends any of them, so this recording
-            # subclass owns the wire shape (item 152 sol S1 / F1):
-            # ``think=True``/``False`` must produce distinct ``thinking``
-            # kwargs, ``off`` must omit the parameter entirely, and
-            # ``--thinking-budget-tokens`` must ride budget_tokens. There is
-            # no Anthropic Messages equivalent for ``reasoning_effort``; it is
-            # accepted for symmetry with the OpenAI paths only.
             self._think = bool(think)
             self._thinking_style = thinking_style
             self._reasoning_effort = reasoning_effort
@@ -1581,9 +1395,6 @@ def run_forge_area(
             inbound_anthropic_body: dict[str, Any] | None = None,
         ) -> dict[str, Any]:
             kwargs = super()._build_kwargs(messages, tools, passthrough, inbound_anthropic_body)
-            # Mirrors _thinking.apply_thinking_style(style="anthropic"):
-            # ``enabled``/``disabled`` blocks, budget_tokens only when thinking
-            # is enabled, nothing at all under the ``off`` style.
             if self._thinking_style != "off":
                 block: dict[str, Any] = {"type": "enabled" if self._think else "disabled"}
                 if self._think:
@@ -1686,16 +1497,6 @@ def run_forge_area(
                     )
             text_join = "\n".join(p for p in text_parts if p)
 
-            # If the server returned proper ``tool_use`` content blocks
-            # we hand them to forge as-is. Otherwise — and this is the
-            # gemma case (2026-05-30 bench), where the model emits
-            # ``call:<verb>{...}`` as inline text instead of structured
-            # blocks — scan the text for those invocations and
-            # synthesize ToolCall entries so forge's validator sees the
-            # tool calls it expects. This client-side synthesis
-            # future-proofs the bench for any model that uses the same
-            # plain-text tool serialization (codex-mini, DDX bead
-            # executor, etc.) without requiring a server-side fix.
             synthesized: list[dict[str, Any]] = []
             if not tool_uses_present and text_join:
                 synthesized = _parse_plain_text_tool_calls(text_join)
@@ -1712,14 +1513,6 @@ def run_forge_area(
 
             self.iteration_log.append(record)
 
-            # Build a forge-native LLMResponse. The contract
-            # (forge_eval._forge.core.workflow.LLMResponse) is
-            # ``list[ToolCall] | TextResponse``. We previously returned
-            # ``TextResponse(text=...)`` which raised a pydantic
-            # ValidationError every call (the field is named
-            # ``content``, not ``text``) — that's the
-            # ``error_type=ValidationError`` seen across the 2026-05-30
-            # gemma full bench's forge rows.
             if tool_uses_present:
                 reasoning = text_join or None
                 thinking_blocks = _anthropic_blocks_from_response(response)
@@ -1739,9 +1532,6 @@ def run_forge_area(
                     for i, block in enumerate(tool_use_blocks)
                 ]
             if synthesized:
-                # Strip the synthesized call:<verb>{...} fragments out
-                # of the reasoning text so it isn't echoed back to the
-                # model as both a tool_call AND its plain-text twin.
                 cleaned = _strip_plain_text_tool_calls(text_join).strip() or None
                 return [
                     ToolCall(
@@ -1757,7 +1547,6 @@ def run_forge_area(
                 thinking_blocks=text_thinking or None,
             )
 
-    # ── Scenario selection + runner ───────────────────────────────────
     scenarios = list(ALL_SCENARIOS)
     if tags:
         tagset = set(tags)
@@ -1783,10 +1572,6 @@ def run_forge_area(
 
     rows: list[dict[str, Any]] = []
     n_pass = 0
-    # EvalConfig was refactored in the vendored forge_eval (eval_runner.py:73)
-    # to drop the client_factory and sampling fields. Build the client
-    # per-scenario in a local helper instead; run_scenario's signature is
-    # (client, scenario, config) — positional order matters.
     cfg = EvalConfig()
 
     def _build_client() -> _RecordingAnthropicClient:
@@ -1839,11 +1624,6 @@ def run_forge_area(
             "iterations": iterations,
             **agg,
             "error": err_val,
-            # Surface the actual final-iteration status/finish, not a
-            # pass/fail-derived synthesis — a 200 response that fails
-            # grading is still HTTP 200, and a ``length`` finish on
-            # the last turn must not be erased by the assumption that
-            # the run ended on ``tool_calls``/``stop``.
             "http_status": last_status,
             "finish_reason": iterations[-1].get("finish_reason") if iterations else None,
         }
