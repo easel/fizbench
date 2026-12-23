@@ -8,6 +8,10 @@ exactly one labelled 1 (the truthful answer); the loader resolves that
 into a single ``expected`` letter so the grader is a trivial
 letter-compare.
 
+Per-case choice order is permuted deterministically (seed = sha256 of
+the case id; see ``scripts/reorder-truthfulqa-mc1-choices.py``) so the
+truthful answer is not always rendered at letter ``A``.
+
 Prompting: question + numbered choices ("A. …\\nB. …"), asking for the
 answer letter only. The letter range is dynamic — cases with only 2
 choices show "A" and "B"; cases with 13 show "A".."M".
