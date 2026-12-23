@@ -504,6 +504,16 @@ def _inject_anthropic_thinking_blocks(
     return enriched
 
 
+def _forge_row_graded_pass(res: Any) -> bool:
+    """A forge_eval row passes only when the workflow completed without error
+    and the scenario's ``validate`` did not reject the terminal answer."""
+    if res is None or res.error_type:
+        return False
+    completeness = getattr(res, "completeness", True)
+    accuracy = getattr(res, "accuracy", None)
+    return bool(completeness) and accuracy is not False
+
+
 def _forge_row_failure_origin(err: str | None, http_status: int | None) -> str | None:
     if not err and http_status is None:
         return None
@@ -1277,7 +1287,7 @@ def run_forge_area(
                 res = None
                 err = f"{type(exc).__name__}: {exc}"
             wall = round(_time.perf_counter() - t0, 3)
-            graded_pass = bool(res and not res.error_type)
+            graded_pass = _forge_row_graded_pass(res)
             if graded_pass:
                 n_pass += 1
             iterations = list(client.iteration_log)
@@ -1599,7 +1609,7 @@ def run_forge_area(
             err = f"{type(exc).__name__}: {exc}"
         wall = round(_time.perf_counter() - t0, 3)
 
-        graded_pass = bool(res and not res.error_type)
+        graded_pass = _forge_row_graded_pass(res)
         if graded_pass:
             n_pass += 1
         iterations = list(client.iteration_log)
