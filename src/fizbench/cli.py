@@ -1393,8 +1393,10 @@ def main() -> int:
                     merged = dict(record)
                     merged["_idx"] = idx
                     if args.area in _CODING_AREAS:
-                        merged["graded"] = cfg["grade"](case, merged)
-                        merged["pass"] = merged["graded"].get("pass", False)
+                        # CONTRACT-003
+                        if "content" in merged:
+                            merged["graded"] = cfg["grade"](case, merged)
+                            merged["pass"] = merged["graded"].get("pass", False)
                     rows.append(merged)
                     resumed_merged += 1
                 continue
