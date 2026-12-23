@@ -500,9 +500,7 @@ def test_cli_resume_restores_rows_into_export(mock_openai_server, tmp_path):
     assert all(row[rows[0].index("review_rounds")] == "0" for row in rows[1:])
 
 
-def test_cli_resume_keeps_stored_verdict_when_completion_was_scrubbed(
-    mock_openai_server, tmp_path
-):
+def test_cli_resume_keeps_stored_verdict_when_completion_was_scrubbed(mock_openai_server, tmp_path):
     """A coding checkpoint record has no ``content``, so the stored verdict must win.
 
     ``append_checkpoint_row`` scrubs ``content`` (CONTRACT-003 §2), so a resumed
