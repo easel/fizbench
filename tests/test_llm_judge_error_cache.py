@@ -49,18 +49,14 @@ def test_judge_invocation_error_is_not_cached(tmp_path):
     assert v1.passed is False
     assert v1.verdict == "off_track"
     assert v1.error is not None
-    assert list(tmp_path.iterdir()) == [], (
-        "errored judge verdicts must not be written to the cache"
-    )
+    assert list(tmp_path.iterdir()) == [], "errored judge verdicts must not be written to the cache"
 
     user_msg = llm_judge._build_judge_user_message(
         messages=messages,
         reference_response=reference,
         candidate_response=candidate,
     )
-    key = llm_judge._stable_hash(
-        f"backend=anthropic\n{user_msg}", reference, candidate
-    )
+    key = llm_judge._stable_hash(f"backend=anthropic\n{user_msg}", reference, candidate)
     fname = f"{llm_judge._safe_case_id('t-err-cache')}__{key}.json"
     (tmp_path / fname).write_text(
         '{"pass": false, "verdict": "off_track", "rationale": "stale",'
