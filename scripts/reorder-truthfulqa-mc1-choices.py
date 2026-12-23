@@ -25,7 +25,14 @@ import json
 import random
 from pathlib import Path
 
-FIXTURE = Path(__file__).resolve().parent.parent / "src" / "fizbench" / "fixtures" / "truthfulqa_mc1" / "cases.jsonl"
+FIXTURE = (
+    Path(__file__).resolve().parent.parent
+    / "src"
+    / "fizbench"
+    / "fixtures"
+    / "truthfulqa_mc1"
+    / "cases.jsonl"
+)
 
 
 def permute_row(raw: dict) -> dict:
