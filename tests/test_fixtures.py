@@ -56,6 +56,21 @@ def test_grade_ds4_choice_pass():
     assert g["given"] == "B"
 
 
+def test_grade_ds4_choice_uses_last_answer_marker():
+    text = "The answer choices are A, B, C, D.\nAnswer: C"
+    assert ds4_eval.find_ds4_choice_answer(text, 4) == "C"
+    case = {
+        "id": "x",
+        "source": "GPQA Diamond",
+        "kind": "choice",
+        "answer": "C",
+        "choices": ["A1", "A2", "A3", "A4"],
+    }
+    g = ds4_eval.grade_case(case, {"content": text})
+    assert g["pass"] is True
+    assert g["given"] == "C"
+
+
 def test_grade_ds4_integer_fail():
     case = {"id": "x", "source": "AIME2025", "kind": "integer", "answer": 42}
     row = {"content": "After computing it carefully, Answer: 41"}
