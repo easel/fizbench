@@ -16,6 +16,7 @@ import keyword
 import math
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -476,8 +477,10 @@ def execute_python_tests(
     if entry_point and entry_point.strip():
         with tempfile.TemporaryDirectory(prefix="fizbench_code_exec_") as tmpdir:
             cpu_limit = max(1, math.ceil(timeout_s) + 1)
+            worker_copy = Path(tmpdir) / "_code_exec_worker.py"
+            shutil.copyfile(_WORKER_PATH, worker_copy)
             proc = subprocess.Popen(
-                [sys.executable, "-I", "-S", "-B", str(_WORKER_PATH), str(cpu_limit)],
+                [sys.executable, "-I", "-S", "-B", str(worker_copy), str(cpu_limit)],
                 cwd=tmpdir,
                 env={"PATH": os.defpath},
                 stdin=subprocess.PIPE,
